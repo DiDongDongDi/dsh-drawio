@@ -15,20 +15,31 @@
  * @module dsh-drawio/client/open-queue
  */
 
-/** One agent drawing activity, as the board needs it. */
+/** One file the board should show. */
 export interface OpenTarget {
   /** Workspace-relative (or as-passed) path the agent touched. */
   path: string
   /** Workspace root the activity came from; undefined on hosts that omit it. */
   root?: string
+  /**
+   * Open the official editor after the file loads. Set for the markdown
+   * preview hand-off; agent activity leaves it unset so a drawing does not
+   * steal the editor out from under the user.
+   */
+  edit?: boolean
 }
 
 const queue: OpenTarget[] = []
 const listeners = new Set<(target: OpenTarget) => void>()
 
-/** Remember (and notify) the file the agent is drawing. */
-export function queueOpenPath(path: string, root?: string): void {
-  const target: OpenTarget = typeof root === 'string' && root !== '' ? { path, root } : { path }
+/**
+ * Remember (and notify) a file to open.
+ * @param edit - also open the official editor (markdown image preview).
+ */
+export function queueOpenPath(path: string, root?: string, edit = false): void {
+  const target: OpenTarget = { path }
+  if (typeof root === 'string' && root !== '') target.root = root
+  if (edit) target.edit = true
   queue.push(target)
   if (queue.length > 20) queue.shift()
   for (const listener of listeners) {

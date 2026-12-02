@@ -88,6 +88,8 @@ export default defineConfig([
       // The narrow-screen sheet is a pure decision (a CSS string) that carries
       // a regression guard: see test/narrow-styles.mjs.
       'narrow-styles': 'src/client/narrow-styles.ts',
+      // Embedded-SVG extraction (markdown images that carry an mxfile).
+      'embedded-svg': 'src/client/embedded-svg.ts',
     },
     outDir: 'lib',
     format: ['esm'],

@@ -181,6 +181,22 @@ export async function apply(ctx: ClientContext): Promise<void> {
     }
   }))
 
+  // Markdown image preview (dsh-better-sidebar) cannot claim a plain `.svg`
+  // — that would steal every image — so an SVG that embeds an mxfile asks
+  // the board to open it. The queue holds the path until this tree mounts.
+  const onOpenFile = (event: Event): void => {
+    const detail = (event as CustomEvent<unknown>).detail
+    if (typeof detail !== 'object' || detail === null) return
+    const record = detail as { path?: unknown; root?: unknown; edit?: unknown }
+    if (typeof record.path !== 'string' || record.path === '') return
+    const root = typeof record.root === 'string' && record.root !== '' ? record.root : undefined
+    if (root !== undefined) noteActivityRoot(root)
+    queueOpenPath(record.path, root, record.edit === true)
+    controller.reveal()
+  }
+  window.addEventListener('dsh-drawio:open-file', onOpenFile)
+  disposers.push(() => window.removeEventListener('dsh-drawio:open-file', onOpenFile))
+
   // The host default for the reveal policy. Read before the subscription is
   // used rather than after: the first live event may arrive while the fetch is
   // still in flight, and an unknown default has to mean "do not pop".

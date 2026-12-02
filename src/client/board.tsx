@@ -11,6 +11,7 @@ import type { JSX } from 'react'
 import type { DrawioRemote } from './api.ts'
 import type { ListEntry } from '../protocol.ts'
 import { diagramToSvg, parseDiagrams } from '../translate.ts'
+import { diagramXmlForBoard, svgTextFromExport } from './embedded-svg.ts'
 import { t } from './i18n.ts'
 import { drainOpenPaths, subscribeOpenPath, type OpenTarget } from './open-queue.ts'
 import { autoOpenEnabled, storeAutoOpen } from './prefs.ts'
@@ -95,6 +96,8 @@ export function BoardView({
   const [entries, setEntries] = useState<ListEntry[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   const [xml, setXml] = useState('')
   const [draftName, setDraftName] = useState('')
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' })
@@ -103,6 +106,9 @@ export function BoardView({
   const [renderPending, setRenderPending] = useState(false)
   const previewRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<HTMLIFrameElement>(null)
+  /** Resolves the in-flight `xmlsvg` export, if a save is waiting on one. */
+  const exportWaitRef = useRef<{ resolve: (value: string | null) => void; timer: number } | null>(null)
 
   // ---- zoom: fit-to-pane by default; an explicit zoom level once the user
   // zooms (toolbar buttons or ctrl/cmd + wheel, anchored at the cursor) -------
@@ -214,16 +220,25 @@ export function BoardView({
     if (showFiles) void refresh()
   }, [refresh, showFiles])
 
+  // Baseline for the editor's external-change poll. Declared up here because
+  // opening a file (below) has to move it, or the next poll treats that read
+  // as someone else's save and reloads the editor.
+  const [lastKnownMtime, setLastKnownMtime] = useState<number | null>(null)
+
   // ---- open one file -------------------------------------------------------
-  const openFile = useCallback(async (path: string, quiet = false): Promise<void> => {
-    if (root === '' || api === null) return
+  const openFile = useCallback(async (path: string, quiet = false): Promise<boolean> => {
+    if (root === '' || api === null) return false
     try {
       const result = await api.read({ root, path })
       setSelected(path)
       setDraftName(path.split('/').pop() ?? path)
-      setXml(result.content)
+      // An embedded SVG is a picture with the mxfile in `content`. The board
+      // renders the mxfile; the file on disk stays the SVG.
+      setXml(diagramXmlForBoard(result.content))
       setFileMtime(result.mtime)
+      setLastKnownMtime(result.mtime)
       setSaveState({ kind: 'idle' })
+      return true
     } catch (error) {
       if (quiet) {
         // The path does not exist in this workspace: drop it instead of
@@ -234,9 +249,10 @@ export function BoardView({
         setFileMtime(null)
         setRenderResult(null)
         setRenderError(null)
-        return
+        return false
       }
       setRenderError(error instanceof Error ? error.message : String(error))
+      return false
     }
   }, [root, api])
 
@@ -293,6 +309,43 @@ export function BoardView({
     }
   }, [xml, fontFamily])
 
+  // Ask the official editor for an SVG that still embeds the mxfile.
+  // Writing the save event's raw mxfile over a `.svg` would replace the
+  // markdown image with XML. `asText` comes back as markup, not a data URI.
+  const requestEmbeddedSvg = useCallback((): Promise<string | null> => {
+    const iframe = editorRef.current
+    const frame = iframe?.contentWindow
+    if (iframe == null || frame == null) return Promise.resolve(null)
+    // A save that lands before the canvas has shapes would export an empty
+    // diagram and replace the markdown image. Refuse until the graph is up.
+    try {
+      const rendered = iframe.contentDocument !== null
+        && iframe.contentDocument.querySelectorAll('.geDiagramContainer svg path, .geDiagramContainer svg rect, .geDiagramContainer foreignObject').length > 0
+      if (!rendered) return Promise.resolve(null)
+    } catch {
+      return Promise.resolve(null)
+    }
+    const pending = exportWaitRef.current
+    if (pending !== null) {
+      window.clearTimeout(pending.timer)
+      pending.resolve(null)
+    }
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (exportWaitRef.current?.resolve === resolve) exportWaitRef.current = null
+        resolve(null)
+      }, 20000)
+      exportWaitRef.current = { resolve, timer }
+      frame.postMessage(JSON.stringify({ action: 'export', format: 'xmlsvg', asText: true }), window.location.origin)
+    })
+  }, [])
+
+  /** Bytes to write. `.svg` must stay an embedded SVG; other paths keep the mxfile. */
+  const contentForDisk = useCallback(async (path: string, mxfile: string): Promise<string | null> => {
+    if (!path.toLowerCase().endsWith('.svg')) return mxfile
+    return requestEmbeddedSvg()
+  }, [requestEmbeddedSvg])
+
   // ---- save -----------------------------------------------------------------
   const saveFile = useCallback(async (): Promise<void> => {
     if (root === '' || api === null || xml.trim() === '') return
@@ -302,14 +355,20 @@ export function BoardView({
     const path = dir === '' ? target : `${dir}/${target}`
     setSaveState({ kind: 'busy' })
     try {
-      const result = await api.save({ root, path, content: xml })
+      const content = await contentForDisk(path, xml)
+      if (content === null) {
+        setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
+        return
+      }
+      const result = await api.save({ root, path, content })
       setSelected(result.path)
+      setLastKnownMtime(result.mtime)
       setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
       void refresh()
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, xml, draftName, selected, refresh])
+  }, [root, api, xml, draftName, selected, refresh, contentForDisk])
 
   // ---- export PNG -------------------------------------------------------------
   const exportPng = useCallback(async (): Promise<void> => {
@@ -358,8 +417,6 @@ export function BoardView({
   // ---- official drawio editor mode ---------------------------------------------
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorNonce, setEditorNonce] = useState(0)
-  const [lastKnownMtime, setLastKnownMtime] = useState<number | null>(null)
-  const editorRef = useRef<HTMLIFrameElement>(null)
   // The standalone tab (「独立页面」): opened with window.open so it keeps an
   // `opener` reference for the save/popback bridge.
   const popoutRef = useRef<Window | null>(null)
@@ -423,7 +480,7 @@ export function BoardView({
         if (cancelled) return
         setSelected(rel)
         setDraftName(rel.split('/').pop() ?? rel)
-        setXml(result.content)
+        setXml(diagramXmlForBoard(result.content))
         setFileMtime(result.mtime)
         setLastKnownMtime(result.mtime)
         setEditorNonce((n) => n + 1)
@@ -442,17 +499,22 @@ export function BoardView({
     if (root === '' || api === null || selected === null) return
     setSaveState({ kind: 'busy' })
     try {
-      const result = await api.save({ root, path: selected, content: xml })
+      const content = await contentForDisk(selected, xml)
+      if (content === null) {
+        setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
+        return
+      }
+      const result = await api.save({ root, path: selected, content })
       setLastKnownMtime(result.mtime)
-      // Sync the editor's saved content into the board state so the XML editor
-      // and the SVG preview re-render immediately (not only after a reload).
+      // Board state stays the mxfile the editor just saved, so the preview
+      // keeps rendering. A `.svg` on disk is the embedded export instead.
       setXml(xml)
       setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
       void refresh()
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, selected, refresh])
+  }, [root, api, selected, refresh, contentForDisk])
 
   // Inject the diagram XML into the drawio editor. drawio does not require a
   // handshake to receive the load message, and its emit of `init` is
@@ -479,10 +541,11 @@ export function BoardView({
       }
       try {
         const info = await api.read({ root, path: selected })
+        const xml = diagramXmlForBoard(info.content)
         const target = iframe.contentWindow
         if (target !== null) {
-          target.postMessage({ event: 'load', data: { xml: info.content } }, window.location.origin)
-          target.postMessage(JSON.stringify({ action: 'load', xml: info.content }), window.location.origin)
+          target.postMessage({ event: 'load', data: { xml } }, window.location.origin)
+          target.postMessage(JSON.stringify({ action: 'load', xml }), window.location.origin)
         }
       } catch {
         // File unreadable: nothing to inject yet.
@@ -508,7 +571,15 @@ export function BoardView({
         }
       }
       if (typeof data !== 'object' || data === null) return
-      const message = data as { event?: string; xml?: string }
+      const message = data as { event?: string; xml?: string; data?: unknown }
+      if (message.event === 'export' && typeof message.data === 'string') {
+        const pending = exportWaitRef.current
+        if (pending === null) return
+        exportWaitRef.current = null
+        window.clearTimeout(pending.timer)
+        pending.resolve(svgTextFromExport(message.data))
+        return
+      }
       if (message.event === 'init') {
         void injectEditorXml()
         return
@@ -530,7 +601,13 @@ export function BoardView({
     if (root === '' || api === null || selected === null) return
     setSaveState({ kind: 'busy' })
     try {
-      const result = await api.save({ root, path: selected, content: xml })
+      const content = await contentForDisk(selected, xml)
+      if (content === null) {
+        setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
+        return
+      }
+      const result = await api.save({ root, path: selected, content })
+      setLastKnownMtime(result.mtime)
       setXml(xml)
       setSaveState({ kind: 'ok', message: t('popback.done') })
       // Make sure the side column is visible, then close the standalone tab.
@@ -544,7 +621,7 @@ export function BoardView({
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, selected, refresh])
+  }, [root, api, selected, refresh, contentForDisk])
 
   const openPopout = useCallback((): void => {
     if (root === '' || selected === null) return
@@ -618,10 +695,15 @@ export function BoardView({
     if (root === '' || api === null) return
     const openIfNew = (target: OpenTarget): void => {
       if (target.root !== undefined && target.root !== root) return
-      setSelected((prev) => {
-        if (prev !== target.path) void openFile(target.path, true)
-        return prev
-      })
+      void (async () => {
+        if (selectedRef.current !== target.path) {
+          const opened = await openFile(target.path, true)
+          if (!opened) return
+        }
+        if (!target.edit) return
+        setEditorNonce((n) => n + 1)
+        setEditorOpen(true)
+      })()
     }
     const unsubscribe = subscribeOpenPath(openIfNew)
     const queued = drainOpenPaths()
@@ -643,7 +725,7 @@ export function BoardView({
       if (followRef.current && !userEditingRef.current) {
         try {
           const result = await api.read({ root, path: selected })
-          setXml(result.content)
+          setXml(diagramXmlForBoard(result.content))
           setSaveState({ kind: 'ok', message: t('follow.synced') })
         } catch {
           // file vanished between stat and read: keep the current view
