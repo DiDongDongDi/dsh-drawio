@@ -60,15 +60,27 @@ function contentAttribute(svg: string): string | null {
   return svg.slice(from, end)
 }
 
+/**
+ * One pass, the way an XML parser decodes an attribute.
+ *
+ * `&amp;lt;br&amp;gt;` is a label that should stay `&lt;br&gt;` inside the
+ * mxfile. Decoding `&amp;` and then `&lt;` on the result turns that into a
+ * raw `<br>`, which is not legal inside an attribute — the editor then
+ * reports "Not a diagram file ('<' is not allowed in attributes)".
+ */
 function decodeXmlAttr(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => codePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec: string) => codePoint(Number(dec)))
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
+  return value.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|amp|lt|gt|quot|apos);/g, (entity, hex: string, dec: string) => {
+    if (hex !== undefined) return codePoint(Number.parseInt(hex, 16))
+    if (dec !== undefined) return codePoint(Number(dec))
+    switch (entity) {
+      case '&amp;': return '&'
+      case '&lt;': return '<'
+      case '&gt;': return '>'
+      case '&quot;': return '"'
+      case '&apos;': return "'"
+      default: return entity
+    }
+  })
 }
 
 function codePoint(code: number): string {

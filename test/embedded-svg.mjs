@@ -7,6 +7,12 @@
 import assert from 'node:assert/strict'
 import { diagramXmlForBoard, mxfileFromEmbeddedSvg, svgTextFromExport } from '../lib/embedded-svg.js'
 
+/** True when some quoted attribute value contains a raw `<`. */
+function attributeHasRawLt(xml) {
+  const values = xml.match(/="[^"]*"/g) ?? []
+  return values.some((value) => value.includes('<'))
+}
+
 const failures = []
 const check = (name, fn) => {
   try {
@@ -31,6 +37,19 @@ check('extracts the escaped mxfile from the content attribute', () => {
 
 check('a plain picture has no diagram', () => {
   assert.equal(mxfileFromEmbeddedSvg('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'), null)
+})
+
+check('a double-escaped label stays escaped inside the attribute', () => {
+  const svg = [
+    '<svg content="',
+    '&lt;mxfile&gt;&#10;&lt;diagram&gt;&#10;&lt;mxGraphModel&gt;&#10;&lt;root&gt;&#10;',
+    '&lt;mxCell value=&quot;入口&amp;lt;br&amp;gt;熔断&quot; /&gt;&#10;',
+    '&lt;/root&gt;&#10;&lt;/mxGraphModel&gt;&#10;&lt;/diagram&gt;&#10;&lt;/mxfile&gt;',
+    '"></svg>',
+  ].join('')
+  const xml = mxfileFromEmbeddedSvg(svg)
+  assert.match(xml, /value="入口&lt;br&gt;熔断"/)
+  assert.equal(attributeHasRawLt(xml), false)
 })
 
 check('base64 content is accepted the way the official editor accepts it', () => {
