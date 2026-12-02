@@ -41,6 +41,69 @@ export const TAB_ID = 'dsh-drawio/board'
 /** The tab kind. Stable: a session's tab layout persists it across reloads. */
 export const TAB_KIND = 'drawio-board'
 
+/**
+ * File addresses this tab claims.
+ *
+ * The pattern is the whole `dsh-resource://file/…` address, not `*.drawio`:
+ * better-sidebar's editor also claims `dsh-resource://file/**` at the same
+ * priority, and the host ranks a longer matching pattern first. A short
+ * `*.drawio` glob would lose, and a click would still open the XML as text.
+ */
+const DIAGRAM_PATTERNS = [
+  'dsh-resource://file/**/*.drawio',
+  'dsh-resource://file/**/*.drawio.xml',
+  'dsh-resource://file/**/*.drawio.svg',
+] as const
+
+const FILE_ADDRESS_PREFIX = 'dsh-resource://file/'
+
+/** Whether a workspace path is a diagram this plugin should open. */
+function isDiagramFile(path: string): boolean {
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1).toLowerCase()
+  return name.endsWith('.drawio') || name.endsWith('.drawio.xml') || name.endsWith('.drawio.svg')
+}
+
+/**
+ * The workspace path inside a file address, when it names a diagram.
+ * @param address - a sidebar resource address.
+ * @returns the decoded path, or undefined for any other address.
+ */
+export function diagramPathFromAddress(address: string): string | undefined {
+  try {
+    if (!address.startsWith(FILE_ADDRESS_PREFIX)) return undefined
+    const end = address.search(/[?#]/)
+    const body = address.slice(FILE_ADDRESS_PREFIX.length, end === -1 ? undefined : end)
+    const [scope, ...rest] = body.split('/')
+    let path: string | undefined
+    if (scope === 'session') {
+      const segments = rest.slice(1)
+      if (segments.length === 0) return undefined
+      path = segments.map((segment) => decodeURIComponent(segment)).join('/')
+    } else if (scope === 'absolute') {
+      const unc = rest[0] === '' && rest.length > 1
+      const segments = (unc ? rest.slice(1) : rest).map((segment) => decodeURIComponent(segment))
+      if (segments.length === 0 || segments[0] === '') return undefined
+      path = unc
+        ? `//${segments.join('/')}`
+        : /^[A-Za-z]:$/.test(segments[0] ?? '') ? segments.join('/') : `/${segments.join('/')}`
+    }
+    if (path === undefined || !isDiagramFile(path)) return undefined
+    return path
+  } catch {
+    return undefined
+  }
+}
+
+/** The file a tab navigation is asking the board to open. */
+function openRequestOf(info: { tab?: { navigation?: { address?: string; revision?: number } } } | undefined): { key: string; path: string } | null {
+  const address = info?.tab?.navigation?.address
+  if (typeof address !== 'string' || address === '') return null
+  const path = diagramPathFromAddress(address)
+  if (path === undefined) return null
+  const revision = info?.tab?.navigation?.revision ?? 0
+  return { key: `${String(revision)}:${address}`, path }
+}
+
 /** One tab's own action face, as the seat hands it over. */
 interface TabActions {
   /** Close this tab. */
@@ -62,7 +125,7 @@ interface TabActions {
  */
 interface TabSeatProps {
   /** The seat's information hook: returns the live tab information. */
-  useTabInfo?: () => { tab?: { actions?: TabActions } }
+  useTabInfo?: () => { tab?: { actions?: TabActions; navigation?: { address?: string; revision?: number } } }
 }
 
 /** What `mountDrawioSidebarTab` needs to draw the board inside the tab. */
@@ -96,6 +159,7 @@ export interface DrawioTabDeps {
  */
 function TabBody(props: TabSeatProps & DrawioTabDeps): JSX.Element {
   const narrow = useIsNarrow()
+  const info = props.useTabInfo?.()
   return (
     <BoardView
       makeApi={props.makeApi}
@@ -103,6 +167,7 @@ function TabBody(props: TabSeatProps & DrawioTabDeps): JSX.Element {
       fontFamily={props.fontFamily}
       onClose={narrow ? (): void => { props.controller.close() } : undefined}
       narrowClose={narrow}
+      openRequest={openRequestOf(info)}
     />
   )
 }
@@ -120,11 +185,18 @@ function DrawioGlyph(): JSX.Element {
  *
  * @returns the chip content.
  */
-function TabTitle(): JSX.Element {
+function TabTitle(props: TabSeatProps): JSX.Element {
+  const info = props.useTabInfo?.()
+  const path = typeof info?.tab?.navigation?.address === 'string'
+    ? diagramPathFromAddress(info.tab.navigation.address)
+    : undefined
+  const label = path === undefined
+    ? t('tab.title')
+    : path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
       <DrawioGlyph />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t('tab.title')}</span>
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
     </span>
   )
 }
@@ -163,7 +235,13 @@ export function mountDrawioSidebarTab(ctx: ClientContext, deps: DrawioTabDeps): 
         multiple: false,
         // Keep the board alive through tab switches and session changes.
         keepMounted: true,
-        title: () => t('tab.title'),
+        patterns: DIAGRAM_PATTERNS,
+        canOpen: (address: string) => diagramPathFromAddress(address) !== undefined,
+        title: (address: string) => {
+          const path = diagramPathFromAddress(address)
+          if (path === undefined) return t('tab.title')
+          return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+        },
         guide: [{
           id: TAB_ID,
           order: 40,

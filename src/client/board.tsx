@@ -33,12 +33,34 @@ export { ICON_SVG }
 
 type SaveState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'ok'; message: string } | { kind: 'err'; message: string }
 
+/** A file the sidebar asked this board to open, keyed so a repeat click reloads it. */
+export interface BoardOpenRequest {
+  key: string
+  /** Absolute or workspace-relative path from the file address. */
+  path: string
+}
+
+/**
+ * A path the board can hand to `/dsh-drawio/read`: relative to `root`.
+ * An address may carry either spelling.
+ */
+function workspaceRelative(root: string, path: string): string {
+  const normalize = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '')
+  const base = normalize(root)
+  const target = normalize(path)
+  if (base !== '' && (target === base || target.startsWith(`${base}/`))) {
+    return target === base ? '' : target.slice(base.length + 1)
+  }
+  return path.replace(/\\/g, '/').replace(/^\/+/, '')
+}
+
 export function BoardView({
   makeApi,
   sessions,
   fontFamily,
   onClose,
   narrowClose = false,
+  openRequest = null,
 }: {
   /** Binds one workspace root to a fresh API client (rebuilt on session switch). */
   makeApi: (root: string) => DrawioRemote
@@ -56,6 +78,8 @@ export function BoardView({
   onClose?: () => void
   /** Render the close control only below the Sidebar's full-screen breakpoint. */
   narrowClose?: boolean
+  /** Set when this tab was opened on a `.drawio` file; loads it in the editor. */
+  openRequest?: BoardOpenRequest | null
 }): JSX.Element {
   const rootStore = useMemo(() => new WorkspaceRootStore({ sessions }), [sessions])
   useEffect(() => {
@@ -382,6 +406,36 @@ export function BoardView({
       setSaveState({ kind: 'err', message: `${t('action.editor')}: ${error instanceof Error ? error.message : String(error)}` })
     }
   }, [root, api, selected])
+
+  // A file click (chat, deliverable chip, or the sidebar tree) opens this tab
+  // on that address. Load the original diagram and show the official editor,
+  // which renders the full file instead of a generated PNG.
+  const requestKey = openRequest?.key ?? ''
+  const requestPath = openRequest?.path ?? ''
+  useEffect(() => {
+    if (requestKey === '' || requestPath === '' || root === '' || api === null) return
+    const rel = workspaceRelative(root, requestPath)
+    if (rel === '') return
+    let cancelled = false
+    void (async (): Promise<void> => {
+      try {
+        const result = await api.read({ root, path: rel })
+        if (cancelled) return
+        setSelected(rel)
+        setDraftName(rel.split('/').pop() ?? rel)
+        setXml(result.content)
+        setFileMtime(result.mtime)
+        setLastKnownMtime(result.mtime)
+        setEditorNonce((n) => n + 1)
+        setEditorOpen(true)
+        setSaveState({ kind: 'idle' })
+      } catch (error) {
+        if (cancelled) return
+        setRenderError(error instanceof Error ? error.message : String(error))
+      }
+    })()
+    return () => { cancelled = true }
+  }, [requestKey, requestPath, root, api])
 
   // Editor -> board save bridge (drawio posts {event:'save', xml} to the opener).
   const persistFromEditor = useCallback(async (xml: string): Promise<void> => {
