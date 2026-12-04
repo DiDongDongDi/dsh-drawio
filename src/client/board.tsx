@@ -11,6 +11,7 @@ import type { JSX } from 'react'
 import type { DrawioRemote } from './api.ts'
 import type { ListEntry } from '../protocol.ts'
 import { diagramToSvg, parseDiagrams } from '../translate.ts'
+import { BLANK_DIAGRAM_XML, diagramSavePath, draftLoadStep, drawioEditorUrl } from './blank-diagram.ts'
 import { diagramXmlForBoard, svgTextFromExport } from './embedded-svg.ts'
 import { t } from './i18n.ts'
 import { drainOpenPaths, subscribeOpenPath, type OpenTarget } from './open-queue.ts'
@@ -96,6 +97,10 @@ export function BoardView({
   const [entries, setEntries] = useState<ListEntry[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  /** Unsaved canvas: the official editor, loaded by a `load` message, no file yet. */
+  const [drafting, setDrafting] = useState(false)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editorNonce, setEditorNonce] = useState(0)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
   const [xml, setXml] = useState('')
@@ -107,8 +112,16 @@ export function BoardView({
   const previewRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLIFrameElement>(null)
-  /** Resolves the in-flight `xmlsvg` export, if a save is waiting on one. */
-  const exportWaitRef = useRef<{ resolve: (value: string | null) => void; timer: number } | null>(null)
+  /** XML the draft iframe should load. Updated when the editor exports or saves. */
+  const draftXmlRef = useRef(BLANK_DIAGRAM_XML)
+  /** True once this draft canvas has accepted `load` — further loads would wipe shapes. */
+  const draftLoadedRef = useRef(false)
+  const draftingRef = useRef(false)
+  const editorOpenRef = useRef(false)
+  draftingRef.current = drafting
+  editorOpenRef.current = editorOpen
+  /** Resolves the in-flight editor export, if a save is waiting on one. */
+  const exportWaitRef = useRef<{ kind: 'svg' | 'xml'; resolve: (value: string | null) => void; timer: number } | null>(null)
 
   // ---- zoom: fit-to-pane by default; an explicit zoom level once the user
   // zooms (toolbar buttons or ctrl/cmd + wheel, anchored at the cursor) -------
@@ -230,6 +243,7 @@ export function BoardView({
     if (root === '' || api === null) return false
     try {
       const result = await api.read({ root, path })
+      setDrafting(false)
       setSelected(path)
       setDraftName(path.split('/').pop() ?? path)
       // An embedded SVG is a picture with the mxfile in `content`. The board
@@ -243,6 +257,7 @@ export function BoardView({
       if (quiet) {
         // The path does not exist in this workspace: drop it instead of
         // leaving a stale selection and an error banner on screen.
+        setDrafting(false)
         setSelected(null)
         setDraftName('')
         setXml('')
@@ -265,7 +280,7 @@ export function BoardView({
     const from = previousRoot.current
     previousRoot.current = root
     if (from === root) return
-    if (selected === null || root === '') { setSelected(null); setXml(''); setRenderResult(null); setRenderError(null); setFileMtime(null); setDraftName(''); return }
+    if (selected === null || root === '') { setDrafting(false); setEditorOpen(false); setSelected(null); setXml(''); setRenderResult(null); setRenderError(null); setFileMtime(null); setDraftName(''); return }
     void openFile(selected, true)
     // `selected` is read at the moment the root moves; re-running on selection
     // changes is a no-op because the guard above already returned.
@@ -335,8 +350,27 @@ export function BoardView({
         if (exportWaitRef.current?.resolve === resolve) exportWaitRef.current = null
         resolve(null)
       }, 20000)
-      exportWaitRef.current = { resolve, timer }
+      exportWaitRef.current = { kind: 'svg', resolve, timer }
       frame.postMessage(JSON.stringify({ action: 'export', format: 'xmlsvg', asText: true }), window.location.origin)
+    })
+  }, [])
+
+  /** Current mxfile from the open editor. Null when the iframe is not answering. */
+  const requestEditorXml = useCallback((): Promise<string | null> => {
+    const frame = editorRef.current?.contentWindow
+    if (frame == null) return Promise.resolve(null)
+    const pending = exportWaitRef.current
+    if (pending !== null) {
+      window.clearTimeout(pending.timer)
+      pending.resolve(null)
+    }
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (exportWaitRef.current?.resolve === resolve) exportWaitRef.current = null
+        resolve(null)
+      }, 8000)
+      exportWaitRef.current = { kind: 'xml', resolve, timer }
+      frame.postMessage(JSON.stringify({ action: 'export', format: 'xml' }), window.location.origin)
     })
   }, [])
 
@@ -348,14 +382,29 @@ export function BoardView({
 
   // ---- save -----------------------------------------------------------------
   const saveFile = useCallback(async (): Promise<void> => {
-    if (root === '' || api === null || xml.trim() === '') return
-    const name = draftName.trim() === '' ? 'diagram.drawio' : draftName.trim()
-    const target = name.endsWith('.drawio') || name.endsWith('.xml') || name.endsWith('.svg') ? name : `${name}.drawio`
-    const dir = selected === null ? '' : selected.split('/').slice(0, -1).join('/')
-    const path = dir === '' ? target : `${dir}/${target}`
+    if (root === '' || api === null) return
     setSaveState({ kind: 'busy' })
+    let contentXml = xml
+    // The canvas lives in the iframe. The board's xml is only the last export,
+    // so a save while the editor is open has to ask it for the current mxfile
+    // — otherwise a blank draft would be written over the shapes just dragged.
+    const editorReady = editorOpenRef.current && editorRef.current?.contentWindow != null
+      && (!draftingRef.current || draftLoadedRef.current)
+    if (editorReady) {
+      const exported = await requestEditorXml()
+      if (exported !== null && exported.trim() !== '') {
+        contentXml = exported
+        draftXmlRef.current = exported
+        setXml(exported)
+      }
+    }
+    if (contentXml.trim() === '') {
+      setSaveState({ kind: 'idle' })
+      return
+    }
+    const path = diagramSavePath(draftName, selected)
     try {
-      const content = await contentForDisk(path, xml)
+      const content = await contentForDisk(path, contentXml)
       if (content === null) {
         setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
         return
@@ -368,7 +417,7 @@ export function BoardView({
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, xml, draftName, selected, refresh, contentForDisk])
+  }, [root, api, xml, draftName, selected, refresh, contentForDisk, requestEditorXml])
 
   // ---- export PNG -------------------------------------------------------------
   const exportPng = useCallback(async (): Promise<void> => {
@@ -415,8 +464,6 @@ export function BoardView({
   }, [renderResult])
 
   // ---- official drawio editor mode ---------------------------------------------
-  const [editorOpen, setEditorOpen] = useState(false)
-  const [editorNonce, setEditorNonce] = useState(0)
   // The standalone tab (「独立页面」): opened with window.open so it keeps an
   // `opener` reference for the save/popback bridge.
   const popoutRef = useRef<Window | null>(null)
@@ -436,21 +483,6 @@ export function BoardView({
     return () => observer.disconnect()
   }, [root, editorOpen])
 
-  const buildEditorUrl = useCallback((root: string, path: string): string => {
-    // Encode the raw URL exactly ONCE. The other query params are flat values;
-    // putting `raw` through URLSearchParams would double-encode the % facets.
-    const raw = `/dsh-drawio/raw?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`
-    const params = new URLSearchParams({
-      embed: '1',
-      spin: '1',
-      proto: 'json',
-      ui: 'min',
-      mod: '0',
-    })
-    return `/drawio/index.html?${params.toString()}&url=${encodeURIComponent(raw)}`
-  }, [])
-
-  // Open the editor for the selected file.
   const openEditor = useCallback(async (): Promise<void> => {
     if (root === '' || api === null || selected === null) return
     try {
@@ -496,25 +528,28 @@ export function BoardView({
 
   // Editor -> board save bridge (drawio posts {event:'save', xml} to the opener).
   const persistFromEditor = useCallback(async (xml: string): Promise<void> => {
-    if (root === '' || api === null || selected === null) return
+    if (root === '' || api === null) return
+    const path = selected ?? diagramSavePath(draftName, null)
     setSaveState({ kind: 'busy' })
     try {
-      const content = await contentForDisk(selected, xml)
+      const content = await contentForDisk(path, xml)
       if (content === null) {
         setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
         return
       }
-      const result = await api.save({ root, path: selected, content })
+      const result = await api.save({ root, path, content })
+      setSelected(result.path)
       setLastKnownMtime(result.mtime)
       // Board state stays the mxfile the editor just saved, so the preview
       // keeps rendering. A `.svg` on disk is the embedded export instead.
+      draftXmlRef.current = xml
       setXml(xml)
       setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
       void refresh()
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, selected, refresh, contentForDisk])
+  }, [root, api, selected, draftName, refresh, contentForDisk])
 
   // Inject the diagram XML into the drawio editor. drawio does not require a
   // handshake to receive the load message, and its emit of `init` is
@@ -522,9 +557,11 @@ export function BoardView({
   // canvas has rendered shapes; if not, push the XML (object + legacy string
   // forms) and keep polling until it lands or the budget runs out.
   const injectEditorXml = useCallback(async (): Promise<void> => {
-    if (root === '' || api === null || selected === null || !editorOpen) return
+    // A draft has no file to read, and re-posting `load` after the canvas is
+    // up would wipe shapes the user already dragged.
+    if (root === '' || api === null || selected === null || !editorOpen || draftingRef.current) return
     for (let attempt = 0; attempt < 14; attempt += 1) {
-      if (!editorOpen) return
+      if (!editorOpen || draftingRef.current) return
       const iframe = editorRef.current
       if (iframe === undefined || iframe === null) {
         await new Promise((resolve) => window.setTimeout(resolve, 1500))
@@ -541,6 +578,7 @@ export function BoardView({
       }
       try {
         const info = await api.read({ root, path: selected })
+        if (draftingRef.current || !editorOpen) return
         const xml = diagramXmlForBoard(info.content)
         const target = iframe.contentWindow
         if (target !== null) {
@@ -572,16 +610,24 @@ export function BoardView({
       }
       if (typeof data !== 'object' || data === null) return
       const message = data as { event?: string; xml?: string; data?: unknown }
-      if (message.event === 'export' && typeof message.data === 'string') {
+      if (message.event === 'export') {
         const pending = exportWaitRef.current
         if (pending === null) return
-        exportWaitRef.current = null
-        window.clearTimeout(pending.timer)
-        pending.resolve(svgTextFromExport(message.data))
+        if (pending.kind === 'xml' && typeof message.xml === 'string' && message.xml.trim() !== '') {
+          exportWaitRef.current = null
+          window.clearTimeout(pending.timer)
+          pending.resolve(message.xml)
+          return
+        }
+        if (pending.kind === 'svg' && typeof message.data === 'string') {
+          exportWaitRef.current = null
+          window.clearTimeout(pending.timer)
+          pending.resolve(svgTextFromExport(message.data))
+        }
         return
       }
       if (message.event === 'init') {
-        void injectEditorXml()
+        if (!draftingRef.current) void injectEditorXml()
         return
       }
       if (message.event === 'save' && typeof message.xml === 'string') {
@@ -591,6 +637,72 @@ export function BoardView({
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [editorOpen, root, api, selected, persistFromEditor, injectEditorXml])
+
+  // Draft canvas: no `url=` on the iframe, so embed mode waits for `load`.
+  // Keep posting until the diagram container is shown, then stop — a later
+  // load would replace shapes the user has already dragged on.
+  useEffect(() => {
+    if (!editorOpen || !drafting) return
+    draftLoadedRef.current = false
+    let posted = false
+    let booted = false
+    let attempts = 0
+    let timer = 0
+    const post = (): void => {
+      const target = editorRef.current?.contentWindow
+      if (target === null || target === undefined || draftLoadedRef.current) return
+      target.postMessage(JSON.stringify({ action: 'load', xml: draftXmlRef.current }), window.location.origin)
+      posted = true
+    }
+    const tick = (): void => {
+      attempts += 1
+      if (draftLoadedRef.current || attempts > 40) {
+        draftLoadedRef.current = true
+        window.clearInterval(timer)
+        return
+      }
+      let visibility: string | null = null
+      try {
+        const diagram = editorRef.current?.contentDocument?.querySelector('.geDiagramContainer')
+        visibility = diagram instanceof HTMLElement ? diagram.style.visibility : null
+      } catch {
+        visibility = null
+      }
+      const step = draftLoadStep({ loaded: draftLoadedRef.current, posted, diagramVisibility: visibility, booted })
+      if (step === 'stop') {
+        draftLoadedRef.current = true
+        window.clearInterval(timer)
+        return
+      }
+      if (step === 'post') post()
+    }
+    const onMessage = (event: MessageEvent): void => {
+      const frame = editorRef.current?.contentWindow
+      if (frame === undefined || event.source !== frame) return
+      let data: unknown = event.data
+      if (typeof data === 'string') {
+        try {
+          data = JSON.parse(data)
+        } catch {
+          return
+        }
+      }
+      if (typeof data !== 'object' || data === null) return
+      const eventName = (data as { event?: string }).event
+      if (eventName === 'init') {
+        booted = true
+        post()
+      } else if (eventName === 'load') {
+        draftLoadedRef.current = true
+      }
+    }
+    timer = window.setInterval(tick, 400)
+    window.addEventListener('message', onMessage)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('message', onMessage)
+    }
+  }, [editorOpen, drafting, editorNonce])
 
   // Standalone tab bridge (「独立页面」): the popout page was opened with
   // window.open, so it keeps an `opener` reference back to this page and its
@@ -663,7 +775,7 @@ export function BoardView({
   // ?url=, so only the mtime is ever needed here. Only reload when the mtime
   // moved without this editor writing it.
   useEffect(() => {
-    if (!editorOpen || root === '' || api === null || selected === null) return
+    if (!editorOpen || root === '' || api === null || selected === null || drafting) return
     const timer = setInterval(async () => {
       const mtime = await fileMtimeOf(api, root, selected)
       if (mtime === null || mtime === lastKnownMtime) return
@@ -675,12 +787,21 @@ export function BoardView({
       }
     }, 2500)
     return () => clearInterval(timer)
-  }, [editorOpen, root, api, selected, lastKnownMtime])
-
-
+  }, [editorOpen, root, api, selected, drafting, lastKnownMtime])
 
   const closeEditor = (): void => {
-    setEditorOpen(false)
+    void (async () => {
+      // Pull the canvas back into board state before unmounting the iframe,
+      // so closing a draft does not throw away shapes that were not saved yet.
+      if (editorOpenRef.current && editorRef.current?.contentWindow != null) {
+        const exported = await requestEditorXml()
+        if (exported !== null && exported.trim() !== '') {
+          draftXmlRef.current = exported
+          setXml(exported)
+        }
+      }
+      setEditorOpen(false)
+    })()
   }
 
   // The host broadcasts agent drawio activity through the open queue: live
@@ -757,12 +878,19 @@ export function BoardView({
 
 
   const newFile = (): void => {
+    const name = `diagram-${Date.now().toString(36)}.drawio`
+    draftXmlRef.current = BLANK_DIAGRAM_XML
+    draftLoadedRef.current = false
+    setDrafting(true)
     setSelected(null)
-    setDraftName(`diagram-${Date.now().toString(36)}.drawio`)
-    setXml('')
+    setDraftName(name)
+    setXml(BLANK_DIAGRAM_XML)
     setRenderResult(null)
     setRenderError(null)
     setSaveState({ kind: 'idle' })
+    setShowSource(false)
+    setEditorNonce((n) => n + 1)
+    setEditorOpen(true)
   }
 
   if (root === '') {
@@ -852,11 +980,14 @@ export function BoardView({
         </button>
         <button
           type="button"
-          className={selected === null || root === '' ? styles.btnDisabled : editorOpen ? styles.btnActive : styles.btnPrimary}
-          disabled={selected === null || root === ''}
+          className={root === '' || (selected === null && !drafting) ? styles.btnDisabled : editorOpen ? styles.btnActive : styles.btnPrimary}
+          disabled={root === '' || (selected === null && !drafting)}
           onClick={() => {
             if (editorOpen) closeEditor()
-            else void openEditor()
+            else if (drafting) {
+              setEditorNonce((n) => n + 1)
+              setEditorOpen(true)
+            } else void openEditor()
           }}
         >
           {editorOpen ? t('action.editorClose') : t('action.editor')}
@@ -899,11 +1030,23 @@ export function BoardView({
         )}
 
         <div className={styles.editPane}>
-          {editorOpen && selected !== null ? (
+          {editorOpen && (selected !== null || drafting) ? (
             <>
               <div className={styles.editorHeader}>
-                <span>{selected} · {t('action.editor')}</span>
-                <button type="button" className={styles.btn} onClick={() => setEditorNonce((n) => n + 1)}>{t('action.reload')}</button>
+                <span>{(drafting ? draftName : selected) ?? t('editor.newFile')} · {t('action.editor')}</span>
+                {drafting && <span>{t('editor.draftHint')}</span>}
+                <button type="button" className={styles.btn} onClick={() => {
+                  void (async () => {
+                    if (drafting) {
+                      const exported = await requestEditorXml()
+                      if (exported !== null && exported.trim() !== '') {
+                        draftXmlRef.current = exported
+                        setXml(exported)
+                      }
+                    }
+                    setEditorNonce((n) => n + 1)
+                  })()
+                }}>{t('action.reload')}</button>
                 {saveState.kind === 'ok' && <span className={styles.okInline}>{saveState.message}</span>}
                 {saveState.kind === 'err' && <span className={styles.errorInline}>{saveState.message}</span>}
               </div>
@@ -911,7 +1054,7 @@ export function BoardView({
                 key={editorNonce}
                 ref={editorRef}
                 className={styles.editorFrame}
-                src={buildEditorUrl(root, selected)}
+                src={drafting ? drawioEditorUrl({ root, path: null }) : drawioEditorUrl({ root, path: selected ?? '' })}
                 title="drawio editor"
               />
             </>
