@@ -92,6 +92,8 @@ export default defineConfig([
       'embedded-svg': 'src/client/embedded-svg.ts',
       // Blank-diagram URL and the embed load handshake (新建空白图).
       'blank-diagram': 'src/client/blank-diagram.ts',
+      // Obsidian `![[file]]` naming and the SVG `content` attribute.
+      'wiki-embed': 'src/client/wiki-embed.ts',
     },
     outDir: 'lib',
     format: ['esm'],

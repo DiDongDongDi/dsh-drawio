@@ -17,6 +17,7 @@ import { t } from './i18n.ts'
 import { drainOpenPaths, subscribeOpenPath, type OpenTarget } from './open-queue.ts'
 import { autoOpenEnabled, storeAutoOpen } from './prefs.ts'
 import { resolveAbsolutePath } from './quote-path.ts'
+import { embedMxfileInSvg, getHostImageDir, subscribeHostImageDir, wikiEmbed, wikiRelativePath, wikiSvgFileName } from './wiki-embed.ts'
 import { WorkspaceRootStore } from './workspace-root.ts'
 import styles from './board.module.css'
 
@@ -98,6 +99,7 @@ export function BoardView({
     useCallback(() => rootStore.getSnapshot(), [rootStore]),
   )
   const api = useMemo(() => (root === '' ? null : makeApi(root)), [root, makeApi])
+  const imageDir = useSyncExternalStore(subscribeHostImageDir, getHostImageDir, getHostImageDir)
   const [entries, setEntries] = useState<ListEntry[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -490,6 +492,37 @@ export function BoardView({
       ? { kind: 'ok', message: t('path.quoted') }
       : { kind: 'err', message: t('path.quoteErr') })
   }, [currentAbsolutePath, onQuotePath])
+
+  // Save an editable SVG under the configured image directory and copy
+  // `![[name.drawio.svg]]` for the markdown cursor.
+  const copyWiki = useCallback(async (): Promise<void> => {
+    if (root === '' || api === null) return
+    setSaveState({ kind: 'busy' })
+    try {
+      let svg: string | null = null
+      const editorReady = editorOpenRef.current && editorRef.current?.contentWindow != null
+      if (editorReady) svg = await requestEmbeddedSvg()
+      if (svg === null) {
+        let mxfile = xml
+        if (editorReady) {
+          const exported = await requestEditorXml()
+          if (exported !== null && exported.trim() !== '') mxfile = exported
+        }
+        if (mxfile.trim() === '' || renderResult === null) {
+          setSaveState({ kind: 'err', message: t('wiki.empty') })
+          return
+        }
+        svg = embedMxfileInSvg(renderResult.svg, mxfile)
+      }
+      const fileName = wikiSvgFileName(selected, draftName)
+      const rel = wikiRelativePath(imageDir, fileName)
+      await api.save({ root, path: rel, content: svg })
+      await navigator.clipboard.writeText(wikiEmbed(fileName))
+      setSaveState({ kind: 'ok', message: t('wiki.copied', { name: fileName }) })
+    } catch (error) {
+      setSaveState({ kind: 'err', message: `${t('wiki.err')}: ${error instanceof Error ? error.message : String(error)}` })
+    }
+  }, [root, api, xml, renderResult, selected, draftName, imageDir, requestEmbeddedSvg, requestEditorXml])
 
   // ---- official drawio editor mode ---------------------------------------------
   // The standalone tab (「独立页面」): opened with window.open so it keeps an
@@ -957,6 +990,15 @@ export function BoardView({
         </button>
         <button type="button" className={styles.btn} disabled={renderResult === null} onClick={() => void exportPng()}>{t('action.exportPng')}</button>
         <button type="button" className={styles.btn} disabled={renderResult === null} onClick={() => void copySvg()}>{t('action.copySvg')}</button>
+        <button
+          type="button"
+          className={styles.btn}
+          disabled={saveState.kind === 'busy' || (xml.trim() === '' && renderResult === null)}
+          title={`${t('wiki.tip')}\n${wikiRelativePath(imageDir, wikiSvgFileName(selected, draftName))}`}
+          onClick={() => void copyWiki()}
+        >
+          {t('action.copyWiki')}
+        </button>
         {onQuotePath !== undefined && (
           <button
             type="button"

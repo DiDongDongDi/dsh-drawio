@@ -93,6 +93,7 @@ The plugin's own `cordis.patch.yml` carries the defaults; overriding them means 
     pngScale: 2      # PNG preview scale for drawio_render (default 2)
     fontFamily: "Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif"
     boardAutoOpen: false   # reveal the board when the agent draws (default false)
+    imageDir: images       # folder for Copy ![[]] (project-relative, default images)
 ```
 
 `boardAutoOpen` is only the default for a browser that never used the toggle: the board toolbar's **Popup** button writes the choice to that browser's `localStorage` and wins over it, taking effect on the next diagram without a host restart.

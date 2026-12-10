@@ -30,6 +30,14 @@ interface Config {
    * this only sets the default for fresh browsers.
    */
   boardAutoOpen: boolean;
+  /**
+   * Directory under the project root where 「复制 ![[]]」 writes
+   * `.drawio.svg` files. Markdown `![[name.drawio.svg]]` resolves against the
+   * same folder (the sidebar's Obsidian image directory, also `images` by
+   * default). Relative only: a blank, a URL, or a `..` segment falls back to
+   * `images`.
+   */
+  imageDir: string;
 }
 /** Raw loader config (all fields optional). */
 interface RawConfig {
@@ -37,7 +45,14 @@ interface RawConfig {
   pngScale?: unknown;
   fontFamily?: unknown;
   boardAutoOpen?: unknown;
+  imageDir?: unknown;
 }
+/**
+ * A project-relative image directory. Absolute paths, URLs, and `..` segments
+ * fall back to {@link DEFAULT_IMAGE_DIR} so a config value cannot write
+ * outside the workspace.
+ */
+declare function parseImageDir(value: unknown): string;
 /** Apply defaults to the raw loader config. */
 declare function resolveConfig(raw: RawConfig | undefined): Config;
 //#endregion
@@ -518,4 +533,4 @@ declare const inject: string[];
  */
 declare function apply(ctx: Context, config: Config): Promise<void>;
 //#endregion
-export { AbsRect, Cell, CellGeometry, type Config, DIAGRAM_EXTENSIONS, Diagram, type DrawioEnvelope, DrawioService, type EditOp, type EditOpResult, type EditPoint, type EditResult, FontFace, type ListEntry, type ListRequest, type ListResult, type ReadRequest, type ReadResult, RenderOptions, type SaveRequest, type SaveResult, type StatRequest, type StatResult, TextRun, XmlNode, absoluteRect, apply, applyEditOps, buildAgentTools, buildTemplate, decodeXmlEntities, diagramToSvg, fontFromStyle, inject, isPathInside, linesHeight, listWorkspaceRoots, name, normalizeForPrefix, parseDiagrams, parseHtmlLabel, parseStyle, parseXml, registerDrawioRoutes, renderResultText, resolveConfig, runWidth, savePngAttachment, serializeXml, serveStaticDir, svgToPng, verifyWorkspaceRoot, workspaceRootOf, wrapRuns, xmlEscape };
+export { AbsRect, Cell, CellGeometry, type Config, DIAGRAM_EXTENSIONS, Diagram, type DrawioEnvelope, DrawioService, type EditOp, type EditOpResult, type EditPoint, type EditResult, FontFace, type ListEntry, type ListRequest, type ListResult, type ReadRequest, type ReadResult, RenderOptions, type SaveRequest, type SaveResult, type StatRequest, type StatResult, TextRun, XmlNode, absoluteRect, apply, applyEditOps, buildAgentTools, buildTemplate, decodeXmlEntities, diagramToSvg, fontFromStyle, inject, isPathInside, linesHeight, listWorkspaceRoots, name, normalizeForPrefix, parseDiagrams, parseHtmlLabel, parseImageDir, parseStyle, parseXml, registerDrawioRoutes, renderResultText, resolveConfig, runWidth, savePngAttachment, serializeXml, serveStaticDir, svgToPng, verifyWorkspaceRoot, workspaceRootOf, wrapRuns, xmlEscape };

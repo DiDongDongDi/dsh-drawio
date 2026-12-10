@@ -33,6 +33,7 @@ import { DrawioSidebarController, type FrameLayoutFace, type SidebarRightFace } 
 import { DrawioApi, type DrawioRemote } from './api.ts'
 import { ZH, EN } from './locales.ts'
 import { insertPathToComposer } from './quote-path.ts'
+import { setHostImageDir } from './wiki-embed.ts'
 import type { SessionListStore } from './board.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -90,10 +91,11 @@ function readFontFamily(): string {
 async function loadHostAutoOpen(): Promise<void> {
   try {
     const response = await fetch('/dsh-drawio/config', { headers: { accept: 'application/json' } })
-    const envelope = await response.json() as { ok?: boolean; value?: { boardAutoOpen?: unknown } }
+    const envelope = await response.json() as { ok?: boolean; value?: { boardAutoOpen?: unknown; imageDir?: unknown } }
     if (envelope.ok === true && typeof envelope.value?.boardAutoOpen === 'boolean') {
       setHostAutoOpen(envelope.value.boardAutoOpen)
     }
+    if (envelope.ok === true) setHostImageDir(envelope.value?.imageDir)
   } catch {
     // Route missing (older host) or offline: keep the safe default.
   }

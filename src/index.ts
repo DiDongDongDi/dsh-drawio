@@ -34,7 +34,7 @@ export const name = '@imrocchan/dsh-drawio'
 /** Hard services: the tool registry + workspace registry + web server + attachments. */
 export const inject = ['tools', 'workspaceRegistry', 'webServer', 'loader', 'attachments']
 
-export { resolveConfig } from './config.ts'
+export { parseImageDir, resolveConfig } from './config.ts'
 export type { Config } from './config.ts'
 export { DrawioService, verifyWorkspaceRoot, workspaceRootOf, listWorkspaceRoots, isPathInside, normalizeForPrefix, DIAGRAM_EXTENSIONS } from './service.ts'
 export { registerDrawioRoutes } from './routes.ts'

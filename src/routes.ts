@@ -134,7 +134,7 @@ export function registerDrawioRoutes(ctx: Context, service: DrawioService, getCo
         // The reveal policy for the browser half. Not a secret (it is the
         // user's own toggle), but it still rides the loopback fence above.
         const config = getConfig()
-        json(res, { ok: true, value: { boardAutoOpen: config.boardAutoOpen } })
+        json(res, { ok: true, value: { boardAutoOpen: config.boardAutoOpen, imageDir: config.imageDir } })
         return
       }
       if (url.pathname === '/dsh-drawio/events') {

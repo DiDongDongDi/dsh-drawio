@@ -25,3 +25,8 @@
         # newest diagram silently, the panel opens only when you ask for it.
         # The 画板 toolbar's 「自动弹出」 button overrides this per browser.
         boardAutoOpen: false
+        # Folder under the project root for 「复制 ![[]]」. The file is saved as
+        # `<imageDir>/<name>.drawio.svg` and the clipboard receives
+        # `![[<name>.drawio.svg]]`. Keep this equal to the sidebar's Obsidian
+        # image directory (default `images`) or the embed will not preview.
+        imageDir: images

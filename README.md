@@ -51,6 +51,7 @@
 - **缩放看图**：工具栏 `− % + 适应`，或 Ctrl/⌘ + 滚轮在光标处缩放（放大后可滚动平移）；文件列表默认隐藏、图占满面板，点「文件」再展开；
 - **独立页面 + 弹回**：「独立页面」在新标签页打开全屏官方编辑器；独立页的「保存」写回工作区，「弹回画板」保存并在侧栏画板里显示后自动关掉标签页；
 - 备用的 **XML 源码 + SVG 预览**分屏编辑、导出 PNG、复制 SVG；
+- **复制 `![[]]`**：把当前图存成 `<项目>/<imageDir>/<图名>.drawio.svg`（内嵌可编辑的 mxfile），并复制 `![[图名.drawio.svg]]`。在 Markdown 光标处粘贴即可预览；`imageDir` 默认 `images`，需与侧栏「Obsidian 图片目录」一致；
 - 支持泳道 / 分组 / 富文本标签 / 正交连线 / 虚线 / 箭头等常见特性。
 
 ### 渲染覆盖范围
@@ -92,6 +93,7 @@ dsh plugin --profile web add https://github.com/imroc/dsh-drawio
     pngScale: 2      # drawio_render 的 PNG 预览倍率（默认 2）
     fontFamily: "Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif"
     boardAutoOpen: false   # AI 改图时是否自动弹开右侧栏画板（默认 false）
+    imageDir: images       # 「复制 ![[]]」写入的目录（相对项目根，默认 images）
 ```
 
 `boardAutoOpen` 只是**新浏览器的默认值**：画板工具栏的「自动弹出」按钮会把选择写进该浏览器的 `localStorage` 并优先生效，改完立刻作用于下一次改图，不用重启宿主。
