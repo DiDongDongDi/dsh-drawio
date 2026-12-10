@@ -16,6 +16,7 @@ import { diagramXmlForBoard, svgTextFromExport } from './embedded-svg.ts'
 import { t } from './i18n.ts'
 import { drainOpenPaths, subscribeOpenPath, type OpenTarget } from './open-queue.ts'
 import { autoOpenEnabled, storeAutoOpen } from './prefs.ts'
+import { resolveAbsolutePath } from './quote-path.ts'
 import { WorkspaceRootStore } from './workspace-root.ts'
 import styles from './board.module.css'
 
@@ -63,6 +64,7 @@ export function BoardView({
   onClose,
   narrowClose = false,
   openRequest = null,
+  onQuotePath,
 }: {
   /** Binds one workspace root to a fresh API client (rebuilt on session switch). */
   makeApi: (root: string) => DrawioRemote
@@ -82,6 +84,8 @@ export function BoardView({
   narrowClose?: boolean
   /** Set when this tab was opened on a `.drawio` file; loads it in the editor. */
   openRequest?: BoardOpenRequest | null
+  /** Insert the current file's absolute path into the active session's composer. */
+  onQuotePath?: (absolutePath: string) => boolean
 }): JSX.Element {
   const rootStore = useMemo(() => new WorkspaceRootStore({ sessions }), [sessions])
   useEffect(() => {
@@ -462,6 +466,30 @@ export function BoardView({
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
   }, [renderResult])
+
+  // ---- current absolute path: copy / quote to chat -----------------------------
+  const currentAbsolutePath = useMemo(() => {
+    const rel = selected ?? (draftName.trim() !== '' ? draftName.trim() : '')
+    return rel === '' ? '' : resolveAbsolutePath(root, rel)
+  }, [root, selected, draftName])
+
+  const copyPath = useCallback(async (): Promise<void> => {
+    if (currentAbsolutePath === '') return
+    try {
+      await navigator.clipboard.writeText(currentAbsolutePath)
+      setSaveState({ kind: 'ok', message: t('path.copied') })
+    } catch (error) {
+      setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
+    }
+  }, [currentAbsolutePath])
+
+  const quotePath = useCallback((): void => {
+    if (currentAbsolutePath === '' || onQuotePath === undefined) return
+    const ok = onQuotePath(currentAbsolutePath)
+    setSaveState(ok
+      ? { kind: 'ok', message: t('path.quoted') }
+      : { kind: 'err', message: t('path.quoteErr') })
+  }, [currentAbsolutePath, onQuotePath])
 
   // ---- official drawio editor mode ---------------------------------------------
   // The standalone tab (「独立页面」): opened with window.open so it keeps an
@@ -929,6 +957,26 @@ export function BoardView({
         </button>
         <button type="button" className={styles.btn} disabled={renderResult === null} onClick={() => void exportPng()}>{t('action.exportPng')}</button>
         <button type="button" className={styles.btn} disabled={renderResult === null} onClick={() => void copySvg()}>{t('action.copySvg')}</button>
+        {onQuotePath !== undefined && (
+          <button
+            type="button"
+            className={styles.btn}
+            disabled={currentAbsolutePath === ''}
+            title={currentAbsolutePath !== '' ? `${t('path.quoteTip')}\n${currentAbsolutePath}` : t('path.quoteTip')}
+            onClick={quotePath}
+          >
+            {t('action.quotePath')}
+          </button>
+        )}
+        <button
+          type="button"
+          className={styles.btn}
+          disabled={currentAbsolutePath === ''}
+          title={currentAbsolutePath !== '' ? `${t('path.copyTip')}\n${currentAbsolutePath}` : t('path.copyTip')}
+          onClick={() => void copyPath()}
+        >
+          {t('action.copyPath')}
+        </button>
         {!editorOpen && (
           <>
             <button type="button" className={styles.btn} disabled={renderResult === null} title={t('zoom.out')} onClick={() => zoomBy(0.8)}>−</button>

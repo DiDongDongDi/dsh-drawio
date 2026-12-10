@@ -138,6 +138,8 @@ export interface DrawioTabDeps {
   fontFamily: string
   /** The sidebar-tab controller, for the board's close control. */
   controller: DrawioSidebarController
+  /** Insert the current file's absolute path into the active session's composer. */
+  onQuotePath?: (absolutePath: string) => boolean
 }
 
 /**
@@ -168,6 +170,7 @@ function TabBody(props: TabSeatProps & DrawioTabDeps): JSX.Element {
       onClose={narrow ? (): void => { props.controller.close() } : undefined}
       narrowClose={narrow}
       openRequest={openRequestOf(info)}
+      onQuotePath={props.onQuotePath}
     />
   )
 }

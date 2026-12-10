@@ -32,6 +32,7 @@ import { mountNarrowEntry } from './narrow-entry.ts'
 import { DrawioSidebarController, type FrameLayoutFace, type SidebarRightFace } from './sidebar-controller.ts'
 import { DrawioApi, type DrawioRemote } from './api.ts'
 import { ZH, EN } from './locales.ts'
+import { insertPathToComposer } from './quote-path.ts'
 import type { SessionListStore } from './board.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -142,6 +143,7 @@ export async function apply(ctx: ClientContext): Promise<void> {
       sessions: ctx.sessions.list as unknown as SessionListStore,
       fontFamily: readFontFamily(),
       controller,
+      onQuotePath: (absolutePath: string) => insertPathToComposer(ctx, absolutePath),
     }))
   } catch (error) {
     console.error('[dsh-drawio] mounting the board tab failed:', error)
