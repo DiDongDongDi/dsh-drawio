@@ -6,11 +6,15 @@
 <style>
   html, body { margin: 0; height: 100%; background: #f7f8fa; font-family: system-ui, sans-serif; }
   #bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px;
-         background: #fff; border-bottom: 1px solid #e5e6eb; font-size: 13px; }
+         background: #fff; border-bottom: 1px solid #e5e6eb; font-size: 13px; box-sizing: border-box; }
   #path { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-  #status { color: #86909c; font-size: 12px; }
-  button { border: 1px solid #e5e6eb; background: #f7f8fa; border-radius: 4px; padding: 4px 14px;
-           font-size: 12px; cursor: pointer; }
+  #status { color: #86909c; font-size: 12px; white-space: nowrap; }
+  #status.ok { color: #00b42a; }
+  #status.err { color: #f53f3f; }
+  button { border: 1px solid #e5e6eb; background: #f7f8fa; color: #1d2129; border-radius: 4px; padding: 4px 12px;
+           font-size: 12px; cursor: pointer; white-space: nowrap; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.active { border-color: #4080ff; background: #e8f3ff; color: #165dff; }
   button.primary { border-color: #4080ff; background: #4080ff; color: #fff; }
   #editor { display: block; width: 100%; height: calc(100% - 40px); border: none; }
 </style>
@@ -19,8 +23,9 @@
   <div id="bar">
     <span id="path"></span>
     <span id="status"></span>
-    <button id="save">保存</button>
-    <button id="popback" class="primary">弹回画板</button>
+    <button id="autosave" type="button" title="每 5 秒自动保存画板改动到项目">自动保存:开</button>
+    <button id="save" type="button">保存</button>
+    <button id="popback" type="button" class="primary">弹回画板</button>
   </div>
   <iframe id="editor" title="drawio editor"></iframe>
 <script>
@@ -28,33 +33,222 @@
   const root = params.get('root') || ''
   const path = params.get('path') || ''
   const origin = window.location.origin
-  document.getElementById('path').textContent = path || '(未指定文件)'
-  const raw = '/dsh-drawio/raw?root=' + encodeURIComponent(root) + '&path=' + encodeURIComponent(path)
-  const frame = document.getElementById('editor')
-  frame.src = '/drawio/index.html?embed=1&spin=1&proto=json&ui=min&mod=0&url=' + encodeURIComponent(raw)
-  const statusEl = document.getElementById('status')
-  const setStatus = (text) => { statusEl.textContent = text }
-  const postFrame = (msg) => { try { frame.contentWindow.postMessage(msg, origin) } catch { /* frame gone */ } }
-  const postOpener = (msg) => { try { if (window.opener) window.opener.postMessage(msg, origin) } catch { /* board closed */ } }
-  // 弹回画板 reuses the editor's save event (the most reliable embed
-  // protocol message) and forwards it as a popback instead of a plain save.
-  let popbackPending = false
+  const isSvgFile = path.toLowerCase().endsWith('.svg')
+  const canPersist = root !== '' && path !== ''
 
-  // drawio waits for its parent in embed mode: the ?url= loader alone is
-  // unreliable, so (re)push the load message until the canvas has shapes
-  // (the same injection the in-board editor uses).
+  const pathEl = document.getElementById('path')
+  const statusEl = document.getElementById('status')
+  const autoSaveBtn = document.getElementById('autosave')
+  const saveBtn = document.getElementById('save')
+  const popbackBtn = document.getElementById('popback')
+  const frame = document.getElementById('editor')
+
+  pathEl.textContent = path || '(未指定文件)'
+  pathEl.title = root && path ? root + '/' + path : path
+  if (!canPersist) {
+    saveBtn.disabled = true
+    popbackBtn.disabled = true
+  }
+
+  let autoSaveEnabled = params.get('autosave') !== '0'
+  let editorReady = false
+  let baselineSampling = false
+  let baselineXml = null
+  let lastSavedXml = ''
+  let exportWait = null
+  let inFlightSave = null
+  let popbackCloseTimer = 0
+
+  const setStatus = (text, kind) => {
+    statusEl.textContent = text
+    statusEl.className = kind || ''
+  }
+
+  const formatTime = () => {
+    const now = new Date()
+    const pad = (n) => String(n).padStart(2, '0')
+    return pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds())
+  }
+
+  const syncAutoSaveButton = () => {
+    autoSaveBtn.textContent = autoSaveEnabled ? '自动保存:开' : '自动保存:关'
+    autoSaveBtn.className = autoSaveEnabled ? 'active' : ''
+  }
+  syncAutoSaveButton()
+
+  const postFrame = (msg) => {
+    try {
+      if (frame.contentWindow) frame.contentWindow.postMessage(msg, origin)
+    } catch { /* frame gone */ }
+  }
+
+  const postOpener = (msg) => {
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage(msg, origin)
+        return true
+      }
+    } catch { /* opener gone */ }
+    return false
+  }
+
+  // Decode embedded SVG `content` attribute into mxfile XML (mirrors embedded-svg.ts).
+  const decodeBase64Utf8 = (body) => {
+    const binary = atob(body)
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+    return new TextDecoder().decode(bytes)
+  }
+
+  const decodeXmlAttr = (value) => value.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|amp|lt|gt|quot|apos);/g, (entity, hex, dec) => {
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16)
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    }
+    if (dec !== undefined) {
+      const code = Number(dec)
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    }
+    switch (entity) {
+      case '&amp;': return '&'
+      case '&lt;': return '<'
+      case '&gt;': return '>'
+      case '&quot;': return '"'
+      case '&apos;': return "'"
+      default: return entity
+    }
+  })
+
+  const diagramXmlForEditor = (content) => {
+    if (!/<svg\b/i.test(content)) return content
+    const start = content.search(/<svg\b/i)
+    if (start < 0) return content
+    const key = content.indexOf('content=', start)
+    if (key < 0) return content
+    let cursor = key + 'content='.length
+    while (content[cursor] === ' ') cursor += 1
+    const quote = content[cursor]
+    if (quote !== '"' && quote !== "'") return content
+    const end = content.indexOf(quote, cursor + 1)
+    if (end < 0) return content
+    const decodedAttr = decodeXmlAttr(content.slice(cursor + 1, end)).trim()
+    let payload = null
+    if (decodedAttr.startsWith('<')) {
+      payload = decodedAttr
+    } else if (decodedAttr.startsWith('%')) {
+      try { payload = decodeURIComponent(decodedAttr) } catch { payload = null }
+    } else {
+      try {
+        const binary = atob(decodedAttr)
+        payload = binary.startsWith('%') ? decodeURIComponent(binary) : decodeBase64Utf8(decodedAttr)
+      } catch { payload = null }
+    }
+    if (payload) {
+      const trimmed = payload.trim()
+      if (trimmed.startsWith('<mxfile') || trimmed.startsWith('<mxGraphModel')) return trimmed
+    }
+    return content
+  }
+
+  const svgTextFromExport = (data) => {
+    let text = data
+    if (data.startsWith('data:')) {
+      const comma = data.indexOf(',')
+      if (comma < 0) return null
+      const meta = data.slice(0, comma)
+      const body = data.slice(comma + 1)
+      try {
+        text = meta.includes(';base64') ? decodeBase64Utf8(body) : decodeURIComponent(body)
+      } catch {
+        return null
+      }
+    }
+    return text.includes('<svg') ? text : null
+  }
+
+  const raw = '/dsh-drawio/raw?root=' + encodeURIComponent(root) + '&path=' + encodeURIComponent(path)
+  frame.src = '/drawio/index.html?embed=1&spin=1&proto=json&ui=min&mod=0&url=' + encodeURIComponent(raw)
+
   const rendered = () => {
     try {
       const doc = frame.contentDocument
       return doc !== null && doc.querySelectorAll('.geDiagramContainer svg path, .geDiagramContainer svg rect, .geDiagramContainer foreignObject').length > 0
-    } catch { return false }
+    } catch {
+      return false
+    }
   }
+
+  const requestExport = (kind) => {
+    if (!frame.contentWindow) return Promise.resolve(null)
+    if (exportWait !== null) {
+      window.clearTimeout(exportWait.timer)
+      exportWait.resolve(null)
+      exportWait = null
+    }
+    const timeoutMs = kind === 'svg' ? 20000 : 8000
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (exportWait && exportWait.resolve === resolve) exportWait = null
+        resolve(null)
+      }, timeoutMs)
+      exportWait = { kind, resolve, timer }
+      const payload = kind === 'svg'
+        ? { action: 'export', format: 'xmlsvg', asText: true }
+        : { action: 'export', format: 'xml' }
+      postFrame(JSON.stringify(payload))
+    })
+  }
+
+  const saveContentToDisk = async (content) => {
+    const response = await fetch('/dsh-drawio/save', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ root, path, content }),
+    })
+    let envelope
+    try {
+      envelope = await response.json()
+    } catch {
+      throw new Error('HTTP ' + response.status + ': invalid JSON response')
+    }
+    if (!envelope || !envelope.ok) {
+      const err = envelope && envelope.error ? (envelope.error.code + ': ' + envelope.error.message) : ('HTTP ' + response.status)
+      throw new Error(err)
+    }
+    return envelope.value
+  }
+
+  const markEditorReady = () => {
+    if (editorReady || baselineSampling) return
+    baselineSampling = true
+    void (async () => {
+      try {
+        const exported = await requestExport('xml')
+        if (exported && exported.trim() !== '') {
+          baselineXml = exported
+          editorReady = true
+          clearInterval(injectTimer)
+        }
+      } finally {
+        baselineSampling = false
+      }
+    })()
+  }
+
+  // drawio waits for its parent in embed mode: the ?url= loader alone is
+  // unreliable, so (re)push the load message until the canvas has shapes
+  // (the same injection the in-board editor uses).
   const inject = async () => {
-    if (rendered()) return
+    if (!canPersist || editorReady) return
+    if (rendered()) {
+      markEditorReady()
+      return
+    }
     try {
       const res = await fetch(raw)
       if (!res.ok) return
-      const xml = await res.text()
+      const content = await res.text()
+      const xml = diagramXmlForEditor(content)
+      lastSavedXml = xml
       postFrame({ event: 'load', data: { xml } })
       postFrame(JSON.stringify({ action: 'load', xml }))
     } catch { /* retry on the next tick */ }
@@ -63,17 +257,89 @@
   setTimeout(() => { clearInterval(injectTimer) }, 60000)
   void inject()
 
-  // Message actions alone don't make this drawio build save; clicking the
-  // editor's own Save button (the same UI path as File → Save) reliably
-  // emits the save event to this page.
-  const clickEditorSave = () => {
+  const persistCurrentDiagram = async ({ source, preExportedXml }) => {
+    if (!canPersist) return null
+    const isAuto = source === 'autosave'
+    if (inFlightSave !== null) {
+      if (isAuto) return null
+      try { await inFlightSave } catch { /* ignore prior error */ }
+    }
+
+    const run = (async () => {
+      if (isAuto) {
+        if (!editorReady || !rendered()) return null
+      } else {
+        saveBtn.disabled = true
+        popbackBtn.disabled = true
+        setStatus(source === 'popback' ? '正在保存并弹回…' : '保存中…')
+      }
+
+      let xml = typeof preExportedXml === 'string' && preExportedXml.trim() !== '' ? preExportedXml : null
+      if (xml === null) {
+        xml = await requestExport('xml')
+      }
+      if (!xml || xml.trim() === '') {
+        if (!isAuto) setStatus('保存失败：无法获取画布内容', 'err')
+        return null
+      }
+
+      if (isAuto) {
+        if (xml === lastSavedXml || (baselineXml !== null && xml === baselineXml)) {
+          return null
+        }
+      }
+
+      let content = xml
+      if (isSvgFile) {
+        if (isAuto && !rendered()) return null
+        const svg = await requestExport('svg')
+        if (!svg) {
+          if (!isAuto) setStatus('保存失败：无法把图写回 SVG，原文件未改动', 'err')
+          return null
+        }
+        content = svg
+      }
+
+      const result = await saveContentToDisk(content)
+      lastSavedXml = xml
+      baselineXml = xml
+      editorReady = true
+      const ts = formatTime()
+      if (source === 'popback') {
+        setStatus('已保存，正在弹回…', 'ok')
+      } else if (isAuto) {
+        setStatus('已自动保存 ' + ts, 'ok')
+      } else {
+        setStatus('已保存 ' + ts, 'ok')
+      }
+
+      const eventName = source === 'popback' ? 'dsh-popback-saved' : 'dsh-popout-saved'
+      const notified = postOpener({ event: eventName, root, path: result.path, mtime: result.mtime })
+      return { result, notified }
+    })()
+
+    inFlightSave = run
     try {
-      const doc = frame.contentDocument
-      const btn = doc && [...doc.querySelectorAll('button')].find((b) => /save/i.test(b.textContent || ''))
-      if (btn) { btn.click(); return true }
-    } catch { /* iframe not ready */ }
-    return false
+      return await run
+    } catch (error) {
+      if (!isAuto) {
+        setStatus('保存失败：' + (error instanceof Error ? error.message : String(error)), 'err')
+      }
+      return null
+    } finally {
+      if (inFlightSave === run) inFlightSave = null
+      if (!isAuto && canPersist) {
+        saveBtn.disabled = false
+        popbackBtn.disabled = false
+      }
+    }
   }
+
+  // Periodic auto-save every 5s when enabled and editor is ready.
+  setInterval(() => {
+    if (!autoSaveEnabled || !editorReady || inFlightSave !== null || !canPersist) return
+    void persistCurrentDiagram({ source: 'autosave' })
+  }, 5000)
 
   window.addEventListener('message', (event) => {
     if (event.origin !== origin) return
@@ -83,6 +349,7 @@
       let data = event.data
       if (typeof data === 'string') { try { data = JSON.parse(data) } catch { return } }
       if (typeof data === 'object' && data !== null && data.event === 'dsh-popback-done') {
+        if (popbackCloseTimer) clearTimeout(popbackCloseTimer)
         window.close()
       }
       return
@@ -91,22 +358,62 @@
     if (typeof data === 'string') { try { data = JSON.parse(data) } catch { return } }
     if (typeof data !== 'object' || data === null) return
     const message = data
+    if (message.event === 'export') {
+      const pending = exportWait
+      if (pending === null) return
+      if (pending.kind === 'xml' && typeof message.xml === 'string' && message.xml.trim() !== '') {
+        exportWait = null
+        window.clearTimeout(pending.timer)
+        pending.resolve(message.xml)
+        return
+      }
+      if (pending.kind === 'svg' && typeof message.data === 'string') {
+        exportWait = null
+        window.clearTimeout(pending.timer)
+        pending.resolve(svgTextFromExport(message.data))
+      }
+      return
+    }
     if (message.event === 'init') {
       void inject()
-    } else if (message.event === 'save' && typeof message.xml === 'string') {
-      if (popbackPending) {
-        popbackPending = false
-        setStatus('正在弹回…')
-        postOpener({ event: 'dsh-popback', xml: message.xml, path })
-      } else {
-        setStatus('已保存到工作区')
-        postOpener({ event: 'dsh-popout-save', xml: message.xml, path })
-      }
+      return
+    }
+    if (message.event === 'load') {
+      markEditorReady()
+      return
+    }
+    if (message.event === 'save' && typeof message.xml === 'string') {
+      void persistCurrentDiagram({ source: 'editor-save', preExportedXml: message.xml })
     }
   })
 
-  document.getElementById('save').addEventListener('click', () => { setStatus('保存中…'); if (!clickEditorSave()) postFrame({ action: 'save' }) })
-  document.getElementById('popback').addEventListener('click', () => { popbackPending = true; setStatus('正在弹回…'); if (!clickEditorSave()) postFrame({ action: 'save' }) })
+  autoSaveBtn.addEventListener('click', () => {
+    autoSaveEnabled = !autoSaveEnabled
+    syncAutoSaveButton()
+  })
+
+  saveBtn.addEventListener('click', () => {
+    void persistCurrentDiagram({ source: 'manual' })
+  })
+
+  popbackBtn.addEventListener('click', () => {
+    void (async () => {
+      const saved = await persistCurrentDiagram({ source: 'popback' })
+      if (!saved) return
+      if (!saved.notified) {
+        setStatus('已保存到工作区（主画板已关闭）', 'ok')
+        return
+      }
+      popbackCloseTimer = window.setTimeout(() => { window.close() }, 1500)
+    })()
+  })
+
+  window.addEventListener('keydown', (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault()
+      void persistCurrentDiagram({ source: 'manual' })
+    }
+  })
 </script>
 </body>
 </html>

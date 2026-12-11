@@ -819,53 +819,38 @@ export function BoardView({
     }
   }, [editorOpen, drafting, editorNonce, markEditorReady])
 
-  // Standalone tab bridge (「独立页面」): the popout page was opened with
-  // window.open, so it keeps an `opener` reference back to this page and its
-  // postMessage calls arrive here. 保存 forwards the editor save (persisted
-  // like the in-board editor); 弹回画板 exports the XML, persists it, shows
-  // it in the board, and tells the tab to close itself.
-  const popBackFromPopout = useCallback(async (xml: string): Promise<void> => {
-    if (root === '' || api === null || selected === null) return
-    const session = docSessionRef.current
-    const targetRoot = root
-    const targetPath = selected
-    setSaveState({ kind: 'busy' })
-    try {
-      const content = await contentForDisk(targetPath, xml)
-      if (docSessionRef.current !== session) return
-      if (content === null) {
-        setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
-        return
-      }
-      const result = await api.save({ root: targetRoot, path: targetPath, content })
-      if (docSessionRef.current !== session) return
-      lastSavedXmlRef.current = xml
-      editorBaselineXmlRef.current = xml
-      draftXmlRef.current = xml
-      setLastKnownMtime(result.mtime)
-      setXml(xml)
+  // Standalone tab bridge (「独立页面」): the popout page saves directly via
+  // POST /dsh-drawio/save (using its own iframe for XML / embedded-SVG export),
+  // then notifies this opener so the board reloads the file and, on 弹回画板,
+  // reveals the side column and closes the standalone tab.
+  const syncSavedFromPopout = useCallback((saved: { root?: string; path?: string; mtime?: number }, popback: boolean): void => {
+    const sameFile = saved.root === root && saved.path === selected && root !== '' && selected !== null
+    if (sameFile) {
+      if (typeof saved.mtime === 'number') setLastKnownMtime(saved.mtime)
+      bumpDocSession()
+      launchEditor(root, selected)
+      setSaveState({ kind: 'ok', message: popback ? t('popback.done') : `${t('save.ok')}: ${selected}` })
+    } else if (popback) {
       setSaveState({ kind: 'ok', message: t('popback.done') })
-      // Make sure the side column is visible, then close the standalone tab.
+    }
+    void refresh()
+    if (popback) {
       window.dispatchEvent(new CustomEvent('dsh-drawio:open-col'))
       try {
         popoutRef.current?.postMessage({ event: 'dsh-popback-done' }, window.location.origin)
       } catch {
         // Tab already closed: nothing to tell.
       }
-      void refresh()
-    } catch (error) {
-      if (docSessionRef.current !== session) return
-      setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, selected, refresh, contentForDisk])
+  }, [root, selected, bumpDocSession, launchEditor, refresh])
 
   const openPopout = useCallback((): void => {
     if (root === '' || selected === null) return
     // ?v= busts the static file's 1h cache when the popout page changes.
-    const url = `/drawio/popout.html?v=3&root=${encodeURIComponent(root)}&path=${encodeURIComponent(selected)}`
+    const url = `/drawio/popout.html?v=4&root=${encodeURIComponent(root)}&path=${encodeURIComponent(selected)}&autosave=${autoSaveEnabled ? '1' : '0'}`
     const win = window.open(url, '_blank')
     if (win !== null) popoutRef.current = win
-  }, [root, selected])
+  }, [root, selected, autoSaveEnabled])
 
   useEffect(() => {
     const onMessage = (event: MessageEvent): void => {
@@ -880,18 +865,18 @@ export function BoardView({
         }
       }
       if (typeof data !== 'object' || data === null) return
-      const message = data as { event?: string; xml?: string; path?: string }
-      if (message.event === 'dsh-popout-save' && typeof message.xml === 'string') {
-        void persistFromEditor(message.xml)
+      const message = data as { event?: string; root?: string; path?: string; mtime?: number }
+      if (message.event === 'dsh-popout-saved') {
+        syncSavedFromPopout(message, false)
         return
       }
-      if (message.event === 'dsh-popback' && typeof message.xml === 'string') {
-        void popBackFromPopout(message.xml)
+      if (message.event === 'dsh-popback-saved') {
+        syncSavedFromPopout(message, true)
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [persistFromEditor, popBackFromPopout])
+  }, [syncSavedFromPopout])
 
   // External change -> auto-reload the editor (the agent may have just edited
   // the file). Cheap stat poll (no content transfer); falls back to a full
