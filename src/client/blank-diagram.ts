@@ -6,6 +6,8 @@
  * @module dsh-drawio/client/blank-diagram
  */
 
+import { parseImageDir } from '../config.ts'
+
 /** Empty mxfile: one page, no vertices. The editor treats it as a blank canvas. */
 export const BLANK_DIAGRAM_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <mxfile host="dsh-drawio" version="0.1.0">
@@ -47,11 +49,17 @@ export function drawioEditorUrl(options: { root: string; path: string | null }):
 }
 
 /** Workspace-relative path for 「保存到项目」. */
-export function diagramSavePath(draftName: string, selected: string | null): string {
+export function diagramSavePath(draftName: string, selected: string | null, defaultDir?: string): string {
   const name = draftName.trim() === '' ? 'diagram.drawio' : draftName.trim()
   const target = name.endsWith('.drawio') || name.endsWith('.xml') || name.endsWith('.svg') ? name : `${name}.drawio`
-  const dir = selected === null || !selected.includes('/') ? '' : selected.split('/').slice(0, -1).join('/')
-  return dir === '' ? target : `${dir}/${target}`
+  if (selected !== null) {
+    const dir = !selected.includes('/') ? '' : selected.split('/').slice(0, -1).join('/')
+    return dir === '' ? target : `${dir}/${target}`
+  }
+  const normalized = target.replace(/\\/g, '/').replace(/^\/+/, '')
+  if (normalized.includes('/')) return normalized
+  const dir = parseImageDir(defaultDir)
+  return `${dir}/${normalized}`
 }
 
 /** Next step for pushing a draft into an embed iframe that is still booting. */

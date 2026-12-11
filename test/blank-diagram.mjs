@@ -38,15 +38,18 @@ check('a saved file is loaded once through the raw route', () => {
   assert.equal(url.includes('%252520'), false)
 })
 
-check('save path uses the draft name at the workspace root', () => {
-  assert.equal(diagramSavePath('', null), 'diagram.drawio')
-  assert.equal(diagramSavePath('flow', null), 'flow.drawio')
-  assert.equal(diagramSavePath('flow.drawio', null), 'flow.drawio')
-  assert.equal(diagramSavePath('pic.svg', null), 'pic.svg')
+check('save path places new drafts under the configured image directory', () => {
+  assert.equal(diagramSavePath('', null), 'images/diagram.drawio')
+  assert.equal(diagramSavePath('flow', null), 'images/flow.drawio')
+  assert.equal(diagramSavePath('flow.drawio', null), 'images/flow.drawio')
+  assert.equal(diagramSavePath('pic.svg', null), 'images/pic.svg')
+  assert.equal(diagramSavePath('flow', null, 'assets/diagrams'), 'assets/diagrams/flow.drawio')
+  assert.equal(diagramSavePath('docs/flow.drawio', null, 'assets/diagrams'), 'docs/flow.drawio')
 })
 
 check('save path keeps the directory of the open file', () => {
   assert.equal(diagramSavePath('next.drawio', 'images/old.drawio'), 'images/next.drawio')
+  assert.equal(diagramSavePath('next.drawio', 'root.drawio'), 'next.drawio')
 })
 
 check('draft load waits until embed has hidden the canvas', () => {

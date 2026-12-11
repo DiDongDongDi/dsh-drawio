@@ -412,7 +412,7 @@ export function BoardView({
       setSaveState({ kind: 'idle' })
       return
     }
-    const path = diagramSavePath(draftName, selected)
+    const path = diagramSavePath(draftName, selected, imageDir)
     try {
       const content = await contentForDisk(path, contentXml)
       if (content === null) {
@@ -427,7 +427,7 @@ export function BoardView({
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, xml, draftName, selected, refresh, contentForDisk, requestEditorXml])
+  }, [root, api, xml, draftName, selected, imageDir, refresh, contentForDisk, requestEditorXml])
 
   // ---- export PNG -------------------------------------------------------------
   const exportPng = useCallback(async (): Promise<void> => {
@@ -594,7 +594,7 @@ export function BoardView({
   // Editor -> board save bridge (drawio posts {event:'save', xml} to the opener).
   const persistFromEditor = useCallback(async (xml: string): Promise<void> => {
     if (root === '' || api === null) return
-    const path = selected ?? diagramSavePath(draftName, null)
+    const path = selected ?? diagramSavePath(draftName, null, imageDir)
     setSaveState({ kind: 'busy' })
     try {
       const content = await contentForDisk(path, xml)
@@ -614,7 +614,7 @@ export function BoardView({
     } catch (error) {
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, selected, draftName, refresh, contentForDisk])
+  }, [root, api, selected, draftName, imageDir, refresh, contentForDisk])
 
   // Inject the diagram XML into the drawio editor. drawio does not require a
   // handshake to receive the load message, and its emit of `init` is
@@ -1189,7 +1189,7 @@ export function BoardView({
           {editorOpen && (selected !== null || drafting) ? (
             <>
               <div className={styles.editorHeader}>
-                <span>{(drafting ? draftName : selected) ?? t('editor.newFile')} · {t('action.editor')}</span>
+                <span>{(drafting ? diagramSavePath(draftName, null, imageDir) : selected) ?? t('editor.newFile')} · {t('action.editor')}</span>
                 {drafting && <span>{t('editor.draftHint')}</span>}
                 <button type="button" className={styles.btn} onClick={() => {
                   void (async () => {
