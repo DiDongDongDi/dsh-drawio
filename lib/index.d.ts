@@ -122,6 +122,16 @@ interface SaveResult {
   bytes: number;
   mtime: number;
 }
+/** Delete one diagram file inside the workspace. */
+interface DeleteRequest {
+  root: string;
+  /** Workspace-relative path; must end in .drawio/.xml/.svg. */
+  path: string;
+}
+/** Delete response body. */
+interface DeleteResult {
+  path: string;
+}
 /** One route response envelope. */
 type DrawioEnvelope<T> = {
   ok: true;
@@ -192,6 +202,9 @@ type DrawioOpResult = {
   kind: 'save';
   value: SaveResult;
 } | {
+  kind: 'delete';
+  value: DeleteResult;
+} | {
   kind: 'error';
   error: {
     code: string;
@@ -219,6 +232,8 @@ declare class DrawioService {
    * persist garbage the renderer would choke on.
    */
   save(rootArg: string, path: string, content: string): Promise<DrawioOpResult>;
+  /** Delete one diagram file inside the workspace. */
+  delete(rootArg: string, path: string): Promise<DrawioOpResult>;
 }
 //#endregion
 //#region src/routes.d.ts
@@ -533,4 +548,4 @@ declare const inject: string[];
  */
 declare function apply(ctx: Context, config: Config): Promise<void>;
 //#endregion
-export { AbsRect, Cell, CellGeometry, type Config, DIAGRAM_EXTENSIONS, Diagram, type DrawioEnvelope, DrawioService, type EditOp, type EditOpResult, type EditPoint, type EditResult, FontFace, type ListEntry, type ListRequest, type ListResult, type ReadRequest, type ReadResult, RenderOptions, type SaveRequest, type SaveResult, type StatRequest, type StatResult, TextRun, XmlNode, absoluteRect, apply, applyEditOps, buildAgentTools, buildTemplate, decodeXmlEntities, diagramToSvg, fontFromStyle, inject, isPathInside, linesHeight, listWorkspaceRoots, name, normalizeForPrefix, parseDiagrams, parseHtmlLabel, parseImageDir, parseStyle, parseXml, registerDrawioRoutes, renderResultText, resolveConfig, runWidth, savePngAttachment, serializeXml, serveStaticDir, svgToPng, verifyWorkspaceRoot, workspaceRootOf, wrapRuns, xmlEscape };
+export { AbsRect, Cell, CellGeometry, type Config, DIAGRAM_EXTENSIONS, type DeleteRequest, type DeleteResult, Diagram, type DrawioEnvelope, DrawioService, type EditOp, type EditOpResult, type EditPoint, type EditResult, FontFace, type ListEntry, type ListRequest, type ListResult, type ReadRequest, type ReadResult, RenderOptions, type SaveRequest, type SaveResult, type StatRequest, type StatResult, TextRun, XmlNode, absoluteRect, apply, applyEditOps, buildAgentTools, buildTemplate, decodeXmlEntities, diagramToSvg, fontFromStyle, inject, isPathInside, linesHeight, listWorkspaceRoots, name, normalizeForPrefix, parseDiagrams, parseHtmlLabel, parseImageDir, parseStyle, parseXml, registerDrawioRoutes, renderResultText, resolveConfig, runWidth, savePngAttachment, serializeXml, serveStaticDir, svgToPng, verifyWorkspaceRoot, workspaceRootOf, wrapRuns, xmlEscape };

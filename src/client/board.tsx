@@ -33,6 +33,8 @@ export interface SessionListStore {
 
 const ICON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v13H4z"/><path d="M4 9h16"/><circle cx="7.5" cy="12.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12.5" r="1.2" fill="currentColor" stroke="none"/><path d="M9 17l3-3 2 2 2-3"/></svg>`
 
+const TRASH_ICON_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`
+
 export { ICON_SVG }
 
 type SaveState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'ok'; message: string } | { kind: 'err'; message: string }
@@ -112,6 +114,8 @@ export function BoardView({
   const [xml, setXml] = useState('')
   const [draftName, setDraftName] = useState('')
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' })
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [renderResult, setRenderResult] = useState<{ svg: string; vertices: number; edges: number } | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [renderPending, setRenderPending] = useState(false)
@@ -954,6 +958,43 @@ export function BoardView({
     setEditorOpen(true)
   }
 
+  const confirmDelete = useCallback(async (): Promise<void> => {
+    if (confirmDeletePath === null || root === '' || api === null || deleting) return
+    const targetPath = confirmDeletePath
+    setDeleting(true)
+    try {
+      await api.delete({ root, path: targetPath })
+      setEntries((prev) => (prev === null ? prev : prev.filter((item) => item.path !== targetPath)))
+      if (selectedRef.current === targetPath) {
+        setSelected(null)
+        setDrafting(false)
+        setEditorOpen(false)
+        setDraftName('')
+        setXml('')
+        setRenderResult(null)
+        setRenderError(null)
+        setFileMtime(null)
+        setLastKnownMtime(null)
+      }
+      setSaveState({ kind: 'ok', message: t('delete.ok', { path: targetPath }) })
+      setConfirmDeletePath(null)
+    } catch (error) {
+      setSaveState({ kind: 'err', message: `${t('delete.err')}: ${error instanceof Error ? error.message : String(error)}` })
+      setConfirmDeletePath(null)
+    } finally {
+      setDeleting(false)
+    }
+  }, [confirmDeletePath, root, api, deleting])
+
+  useEffect(() => {
+    if (confirmDeletePath === null) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !deleting) setConfirmDeletePath(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [confirmDeletePath, deleting])
+
   if (root === '') {
     return (
       <div className={styles.board}>
@@ -987,6 +1028,15 @@ export function BoardView({
         />
         <button type="button" className={styles.btnPrimary} disabled={saveState.kind === 'busy'} onClick={() => void saveFile()}>
           {saveState.kind === 'busy' ? t('save.busy') : t('action.save')}
+        </button>
+        <button
+          type="button"
+          className={styles.btnDangerGhost}
+          disabled={selected === null || deleting}
+          title={selected !== null ? t('delete.fileTip', { path: selected }) : t('delete.tip')}
+          onClick={() => { if (selected !== null) setConfirmDeletePath(selected) }}
+        >
+          {t('action.delete')}
         </button>
         <button type="button" className={styles.btn} disabled={renderResult === null} onClick={() => void exportPng()}>{t('action.exportPng')}</button>
         <button type="button" className={styles.btn} disabled={renderResult === null} onClick={() => void copySvg()}>{t('action.copySvg')}</button>
@@ -1104,16 +1154,32 @@ export function BoardView({
             {entries === null && listError === null && <div className={styles.hint}>{t('files.loading')}</div>}
             {entries !== null && entries.length === 0 && listError === null && <div className={styles.hint}>{t('files.empty')}</div>}
             {entries?.map((entry) => (
-              <button
+              <div
                 key={entry.path}
-                type="button"
-                className={selected === entry.path ? `${styles.file} ${styles.fileActive}` : styles.file}
-                title={`${entry.path} · ${entry.size} B`}
-                onClick={() => void openFile(entry.path)}
+                className={selected === entry.path ? `${styles.fileRow} ${styles.fileRowActive}` : styles.fileRow}
               >
-                <span className={styles.fileIcon} dangerouslySetInnerHTML={{ __html: ICON_SVG }} />
-                <span className={styles.fileName}>{entry.path}</span>
-              </button>
+                <button
+                  type="button"
+                  className={styles.file}
+                  title={`${entry.path} · ${entry.size} B`}
+                  onClick={() => void openFile(entry.path)}
+                >
+                  <span className={styles.fileIcon} dangerouslySetInnerHTML={{ __html: ICON_SVG }} />
+                  <span className={styles.fileName}>{entry.path}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.fileDeleteBtn}
+                  disabled={deleting}
+                  title={t('delete.fileTip', { path: entry.path })}
+                  aria-label={t('delete.fileTip', { path: entry.path })}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setConfirmDeletePath(entry.path)
+                  }}
+                  dangerouslySetInnerHTML={{ __html: TRASH_ICON_SVG }}
+                />
+              </div>
             ))}
           </div>
         </div>
@@ -1189,6 +1255,39 @@ export function BoardView({
           )}
         </div>
       </div>
+
+      {confirmDeletePath !== null && (
+        <div
+          className={styles.confirmBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dsh-drawio-confirm-title"
+          onClick={() => { if (!deleting) setConfirmDeletePath(null) }}
+        >
+          <div className={styles.confirmDialog} onClick={(event) => event.stopPropagation()}>
+            <div id="dsh-drawio-confirm-title" className={styles.confirmTitle}>{t('delete.confirmTitle')}</div>
+            <div className={styles.confirmBody}>{t('delete.confirmBody', { path: confirmDeletePath })}</div>
+            <div className={styles.confirmActions}>
+              <button
+                type="button"
+                className={styles.btn}
+                disabled={deleting}
+                onClick={() => setConfirmDeletePath(null)}
+              >
+                {t('delete.confirmCancel')}
+              </button>
+              <button
+                type="button"
+                className={styles.btnDanger}
+                disabled={deleting}
+                onClick={() => void confirmDelete()}
+              >
+                {deleting ? t('delete.busy') : t('delete.confirmOk')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

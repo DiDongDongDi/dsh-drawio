@@ -9,12 +9,12 @@
  * @module dsh-drawio/service
  */
 
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { parseDiagrams } from './translate.ts'
-import type { ListEntry, ReadResult, SaveResult, StatResult } from './protocol.ts'
+import type { DeleteResult, ListEntry, ReadResult, SaveResult, StatResult } from './protocol.ts'
 
 /** Diagram file extensions the board lists. */
 export const DIAGRAM_EXTENSIONS = new Set(['.drawio', '.xml', '.drawio.svg', '.svg'])
@@ -114,6 +114,7 @@ export type DrawioOpResult =
   | { kind: 'read'; value: ReadResult }
   | { kind: 'stat'; value: StatResult }
   | { kind: 'save'; value: SaveResult }
+  | { kind: 'delete'; value: DeleteResult }
   | { kind: 'error'; error: { code: string; message: string } }
 
 /** The drawio workspace file service (plain service; no typert). */
@@ -250,6 +251,33 @@ export class DrawioService {
       await writeFile(target, content, 'utf8')
       const info = await stat(target)
       return { kind: 'save', value: { path: rel, bytes, mtime: Math.floor(info.mtimeMs) } }
+    } catch (error) {
+      return { kind: 'error', error: { code: 'io', message: error instanceof Error ? error.message : String(error) } }
+    }
+  }
+
+  /** Delete one diagram file inside the workspace. */
+  async delete(rootArg: string, path: string): Promise<DrawioOpResult> {
+    const gated = await verifyWorkspaceRoot(this.ctx, rootArg)
+    if (!gated.ok) return { kind: 'error', error: { code: 'workspace', message: gated.error } }
+    const root = gated.canonical
+    const rel = safeRelative(root, path)
+    if (rel === null) return { kind: 'error', error: { code: 'workspace', message: 'path escapes the workspace' } }
+    const lower = rel.toLowerCase()
+    if (!lower.endsWith('.drawio') && !lower.endsWith('.xml') && !lower.endsWith('.svg')) {
+      return { kind: 'error', error: { code: 'invalid', message: 'only .drawio/.xml/.svg files can be deleted' } }
+    }
+    const target = join(root, ...rel.split('/'))
+    let info
+    try {
+      info = await stat(target)
+    } catch {
+      return { kind: 'error', error: { code: 'not-found', message: `no such file: ${rel}` } }
+    }
+    if (!info.isFile()) return { kind: 'error', error: { code: 'not-found', message: `not a file: ${rel}` } }
+    try {
+      await unlink(target)
+      return { kind: 'delete', value: { path: rel } }
     } catch (error) {
       return { kind: 'error', error: { code: 'io', message: error instanceof Error ? error.message : String(error) } }
     }

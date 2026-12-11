@@ -6,7 +6,7 @@
  * @module dsh-drawio/client/api
  */
 
-import type { DrawioEnvelope, ListResult, ReadResult, SaveResult, StatResult } from '../protocol.ts'
+import type { DeleteResult, DrawioEnvelope, ListResult, ReadResult, SaveResult, StatResult } from '../protocol.ts'
 
 /** Error carrying the route's JSON error message. */
 export class DrawioApiError extends Error {
@@ -46,6 +46,7 @@ export interface DrawioRemote {
   read: (request: { root: string; path: string }) => Promise<ReadResult>
   stat: (request: { root: string; path: string }) => Promise<StatResult>
   save: (request: { root: string; path: string; content: string }) => Promise<SaveResult>
+  delete: (request: { root: string; path: string }) => Promise<DeleteResult>
 }
 
 /** Fetch-based implementation of {@link DrawioRemote}. */
@@ -67,5 +68,9 @@ export class DrawioApi implements DrawioRemote {
 
   save(request: { root: string; path: string; content: string }): Promise<SaveResult> {
     return post<SaveResult>('/dsh-drawio/save', { root: this.root, path: request.path, content: request.content })
+  }
+
+  delete(request: { root: string; path: string }): Promise<DeleteResult> {
+    return post<DeleteResult>('/dsh-drawio/delete', { root: this.root, path: request.path })
   }
 }

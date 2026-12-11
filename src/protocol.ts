@@ -73,5 +73,17 @@ export interface SaveResult {
   mtime: number
 }
 
+/** Delete one diagram file inside the workspace. */
+export interface DeleteRequest {
+  root: string
+  /** Workspace-relative path; must end in .drawio/.xml/.svg. */
+  path: string
+}
+
+/** Delete response body. */
+export interface DeleteResult {
+  path: string
+}
+
 /** One route response envelope. */
 export type DrawioEnvelope<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }

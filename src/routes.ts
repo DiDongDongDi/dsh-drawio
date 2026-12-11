@@ -93,6 +93,7 @@ function respond(res: ServerResponse, result: DrawioOpResult): void {
     case 'read':
     case 'stat':
     case 'save':
+    case 'delete':
       json(res, { ok: true, value: result.value })
       return
     case 'error': {
@@ -246,6 +247,16 @@ export function registerDrawioRoutes(ctx: Context, service: DrawioService, getCo
           return
         }
         respond(res, await service.save(root, path, content))
+        return
+      }
+      case '/dsh-drawio/delete': {
+        const root = strField(payload, 'root')
+        const path = strField(payload, 'path')
+        if (root === null || path === null) {
+          json(res, { ok: false, error: BAD_REQUEST })
+          return
+        }
+        respond(res, await service.delete(root, path))
         return
       }
       default:
