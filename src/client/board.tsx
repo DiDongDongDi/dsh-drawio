@@ -118,8 +118,6 @@ export function BoardView({
   const entriesRef = useRef(entries)
   entriesRef.current = entries
   const [xml, setXml] = useState('')
-  const xmlRef = useRef(xml)
-  xmlRef.current = xml
   const [draftName, setDraftName] = useState('')
   const draftNameRef = useRef(draftName)
   draftNameRef.current = draftName
@@ -141,9 +139,6 @@ export function BoardView({
   const editorBaselineSamplingNonceRef = useRef(-1)
   const [renderResult, setRenderResult] = useState<{ svg: string; vertices: number; edges: number } | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
-  const [renderPending, setRenderPending] = useState(false)
-  const previewRef = useRef<HTMLDivElement>(null)
-  const scrollRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLIFrameElement>(null)
   /** XML the draft iframe should load. Updated when the editor exports or saves. */
   const draftXmlRef = useRef(BLANK_DIAGRAM_XML)
@@ -193,82 +188,11 @@ export function BoardView({
     return nextNonce
   }, [])
 
-  // ---- zoom: fit-to-pane by default; an explicit zoom level once the user
-  // zooms (toolbar buttons or ctrl/cmd + wheel, anchored at the cursor) -------
-  const [zoom, setZoom] = useState(1)
-  const [zoomFit, setZoomFit] = useState(true)
-  const [paneSize, setPaneSize] = useState({ w: 0, h: 0 })
-
-  // Natural diagram size from the rendered svg's viewBox.
-  const naturalSize = useMemo(() => {
-    if (renderResult === null) return null
-    const match = /viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"/.exec(renderResult.svg)
-    return match === null ? null : { w: Number(match[3]), h: Number(match[4]) }
-  }, [renderResult])
-
-  // The scale that makes the diagram fit the pane (preserveAspectRatio meet).
-  const fitScale = useMemo(() => {
-    if (naturalSize === null || paneSize.w <= 0 || paneSize.h <= 0) return null
-    return Math.min(paneSize.w / naturalSize.w, paneSize.h / naturalSize.h)
-  }, [naturalSize, paneSize])
-
-  const clampZoom = (value: number): number => Math.min(8, Math.max(0.2, value))
-
-  const zoomBy = useCallback((factor: number): void => {
-    if (fitScale === null) return
-    setZoom(clampZoom((zoomFit ? fitScale : zoom) * factor))
-    setZoomFit(false)
-  }, [fitScale, zoomFit, zoom])
-
-  const zoomReset = useCallback((): void => setZoomFit(true), [])
-
-  // Wheel zoom: ctrl/cmd + wheel zooms around the cursor. Attached as a
-  // NATIVE listener (passive:false) — the app shell's React delegation does
-  // not reliably dispatch synthetic onWheel onto the preview subtree.
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el === null) return
-    const onWheel = (event: WheelEvent): void => {
-      if (!event.ctrlKey && !event.metaKey) return
-      event.preventDefault()
-      if (fitScale === null) return
-      const oldScale = zoomFit ? fitScale : zoom
-      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15
-      const next = clampZoom(oldScale * factor)
-      // Anchor the point under the cursor: compute the content-space position
-      // before the scale change, then restore it once the new size is laid out.
-      const rect = el.getBoundingClientRect()
-      const px = event.clientX - rect.left + el.scrollLeft
-      const py = event.clientY - rect.top + el.scrollTop
-      const ratio = next / oldScale
-      setZoom(next)
-      setZoomFit(false)
-      requestAnimationFrame(() => {
-        el.scrollLeft = px * ratio - (event.clientX - rect.left)
-        el.scrollTop = py * ratio - (event.clientY - rect.top)
-      })
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [fitScale, zoomFit, zoom, renderResult])
-
-  const zoomLabel = naturalSize !== null && fitScale !== null
-    ? `${Math.round((zoomFit ? fitScale : zoom) * 100)}%`
-    : '—'
-
-  // ---- view modes: SVG-first; XML source and the file list are hidden
-  // behind toggles so the diagram gets the whole column by default -----------
-  const [showSource, setShowSource] = useState(false)
-  const showSourceRef = useRef(showSource)
-  showSourceRef.current = showSource
+  // ---- file list visibility -------------------------------------------------
   const [showFiles, setShowFiles] = useState(false)
 
   // ---- live follow: the board tracks the file the agent is editing ----------
   const [followEnabled, setFollowEnabled] = useState(true)
-  const [userEditing, setUserEditing] = useState(false)
-  const [fileMtime, setFileMtime] = useState<number | null>(null)
-  const userEditingRef = useRef(false)
-  userEditingRef.current = userEditing
   const followRef = useRef(true)
   followRef.current = followEnabled
 
@@ -326,14 +250,11 @@ export function BoardView({
       lastSavedXmlRef.current = loadedXml
       draftXmlRef.current = loadedXml
       setXml(loadedXml)
-      setFileMtime(result.mtime)
       setLastKnownMtime(result.mtime)
       setSaveState({ kind: 'idle' })
-      // If the embedded editor is open, force a brand-new iframe for the newly
-      // selected file so the previous canvas can never leak into auto-save.
-      if (editorOpenRef.current) {
-        launchEditor(root, path)
-      }
+      // Always open the file in the embedded drawio editor with a fresh iframe
+      // so the previous canvas can never leak into auto-save.
+      launchEditor(root, path)
       return true
     } catch (error) {
       if (docSessionRef.current !== session) return false
@@ -341,12 +262,12 @@ export function BoardView({
         // The path does not exist in this workspace: drop it instead of
         // leaving a stale selection and an error banner on screen.
         setDrafting(false)
+        setEditorOpen(false)
         setSelected(null)
         setDraftName('')
         lastSavedXmlRef.current = ''
         draftXmlRef.current = BLANK_DIAGRAM_XML
         setXml('')
-        setFileMtime(null)
         setRenderResult(null)
         setRenderError(null)
         return false
@@ -375,7 +296,6 @@ export function BoardView({
       setXml('')
       setRenderResult(null)
       setRenderError(null)
-      setFileMtime(null)
       setDraftName('')
       return
     }
@@ -384,14 +304,13 @@ export function BoardView({
     // changes is a no-op because the guard above already returned.
   }, [root, selected, openFile, bumpDocSession])
 
-  // ---- live render (debounced) ----------------------------------------------
+  // ---- background SVG render (debounced, for PNG export / SVG copy) ---------
   useEffect(() => {
     if (xml.trim() === '') {
       setRenderResult(null)
       setRenderError(null)
       return
     }
-    setRenderPending(true)
     const timer = setTimeout(() => {
       try {
         const diagrams = parseDiagrams(xml)
@@ -412,13 +331,10 @@ export function BoardView({
       } catch (error) {
         setRenderResult(null)
         setRenderError(error instanceof Error ? error.message : String(error))
-      } finally {
-        setRenderPending(false)
       }
     }, 350)
     return () => {
       clearTimeout(timer)
-      setRenderPending(false)
     }
   }, [xml, fontFamily])
 
@@ -519,7 +435,6 @@ export function BoardView({
       setDrafting(false)
       setSelected(result.path)
       setLastKnownMtime(result.mtime)
-      setFileMtime(result.mtime)
       setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
       void refresh()
     } catch (error) {
@@ -632,42 +547,6 @@ export function BoardView({
   // `opener` reference for the save/popback bridge.
   const popoutRef = useRef<Window | null>(null)
 
-  // Observe the preview pane. The board may first mount while the session
-  // root is still '' (empty branch — no pane element), and the pane div is
-  // replaced when the editor mode toggles, so re-attach whenever either
-  // changes. The observer fires again on col open/close (display:none → 0).
-  useEffect(() => {
-    const el = previewRef.current
-    if (el === null) return
-    const observer = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect
-      if (rect !== undefined) setPaneSize({ w: rect.width, h: rect.height })
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [root, editorOpen])
-
-  const openEditor = useCallback(async (): Promise<void> => {
-    if (root === '' || api === null || selected === null) return
-    const session = bumpDocSession()
-    const targetPath = selected
-    try {
-      const info = await api.read({ root, path: targetPath })
-      if (docSessionRef.current !== session) return
-      const loadedXml = diagramXmlForBoard(info.content)
-      lastSavedXmlRef.current = loadedXml
-      draftXmlRef.current = loadedXml
-      setXml(loadedXml)
-      setFileMtime(info.mtime)
-      setLastKnownMtime(info.mtime)
-      setSaveState({ kind: 'idle' })
-      launchEditor(root, targetPath)
-    } catch (error) {
-      if (docSessionRef.current !== session) return
-      setSaveState({ kind: 'err', message: `${t('action.editor')}: ${error instanceof Error ? error.message : String(error)}` })
-    }
-  }, [root, api, selected, bumpDocSession, launchEditor])
-
   // A file click (chat, deliverable chip, or the sidebar tree) opens this tab
   // on that address. Load the original diagram and show the official editor,
   // which renders the full file instead of a generated PNG.
@@ -690,7 +569,6 @@ export function BoardView({
         lastSavedXmlRef.current = loadedXml
         draftXmlRef.current = loadedXml
         setXml(loadedXml)
-        setFileMtime(result.mtime)
         setLastKnownMtime(result.mtime)
         setSaveState({ kind: 'idle' })
         launchEditor(root, rel)
@@ -723,9 +601,8 @@ export function BoardView({
       setDrafting(false)
       setSelected(result.path)
       setLastKnownMtime(result.mtime)
-      setFileMtime(result.mtime)
-      // Board state stays the mxfile the editor just saved, so the preview
-      // keeps rendering. A `.svg` on disk is the embedded export instead.
+      // Board state stays the mxfile the editor just saved, so background SVG
+      // export keeps working. A `.svg` on disk is the embedded export instead.
       draftXmlRef.current = xml
       setXml(xml)
       setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
@@ -966,7 +843,6 @@ export function BoardView({
       editorBaselineXmlRef.current = xml
       draftXmlRef.current = xml
       setLastKnownMtime(result.mtime)
-      setFileMtime(result.mtime)
       setXml(xml)
       setSaveState({ kind: 'ok', message: t('popback.done') })
       // Make sure the side column is visible, then close the standalone tab.
@@ -1025,12 +901,13 @@ export function BoardView({
   useEffect(() => {
     if (!editorOpen || root === '' || api === null || selected === null || drafting) return
     const timer = setInterval(async () => {
+      if (!followRef.current) return
       const mtime = await fileMtimeOf(api, root, selected)
       if (mtime === null || mtime === lastKnownMtime) return
       if (selectedRef.current !== selected || rootRef.current !== root) return
-      const wasEditorSave = lastKnownMtime !== null && mtime > lastKnownMtime
+      const wasExternalSave = lastKnownMtime !== null && mtime > lastKnownMtime
       setLastKnownMtime(mtime)
-      if (wasEditorSave) {
+      if (wasExternalSave) {
         bumpDocSession()
         launchEditor(root, selected)
         setSaveState({ kind: 'ok', message: t('editor.externalReload') })
@@ -1038,25 +915,6 @@ export function BoardView({
     }, 2500)
     return () => clearInterval(timer)
   }, [editorOpen, root, api, selected, drafting, lastKnownMtime, bumpDocSession, launchEditor])
-
-  const closeEditor = (): void => {
-    const session = docSessionRef.current
-    void (async () => {
-      // Pull the canvas back into board state before unmounting the iframe,
-      // so closing a draft does not throw away shapes that were not saved yet.
-      if (editorOpenRef.current && editorRef.current?.contentWindow != null) {
-        const exported = await requestEditorXml()
-        if (docSessionRef.current !== session) return
-        if (exported !== null && exported.trim() !== '') {
-          draftXmlRef.current = exported
-          setXml(exported)
-        }
-      }
-      if (docSessionRef.current !== session) return
-      bumpDocSession()
-      setEditorOpen(false)
-    })()
-  }
 
   // The host broadcasts agent drawio activity through the open queue: live
   // events arrive here as they happen; the SSE replay may arrive BEFORE this
@@ -1073,11 +931,10 @@ export function BoardView({
       void (async () => {
         const switched = selectedRef.current !== target.path
         if (switched) {
-          const opened = await openFile(target.path, true)
-          if (!opened) return
+          await openFile(target.path, true)
+          return
         }
-        if (!target.edit) return
-        if (!switched || !editorOpenRef.current) {
+        if (!editorOpenRef.current) {
           bumpDocSession()
           launchEditor(root, target.path)
         }
@@ -1088,35 +945,6 @@ export function BoardView({
     if (queued.length > 0) openIfNew(queued[queued.length - 1]!)
     return unsubscribe
   }, [root, api, openFile, bumpDocSession, launchEditor])
-
-  // Live follow (preview mode): poll the file's stat every 1.5s (a tiny JSON
-  // round trip, no content) and only read + re-render when the mtime moved —
-  // unless the user is mid-edit (their keystrokes must not be clobbered).
-  useEffect(() => {
-    if (root === '' || api === null || selected === null || editorOpen) return
-    let last = fileMtime
-    const timer = window.setInterval(async () => {
-      const mtime = await fileMtimeOf(api, root, selected)
-      if (mtime === null || mtime === last) return
-      if (selectedRef.current !== selected || rootRef.current !== root) return
-      last = mtime
-      setFileMtime(mtime)
-      if (followRef.current && !userEditingRef.current) {
-        try {
-          const result = await api.read({ root, path: selected })
-          if (selectedRef.current !== selected || rootRef.current !== root) return
-          const loadedXml = diagramXmlForBoard(result.content)
-          lastSavedXmlRef.current = loadedXml
-          draftXmlRef.current = loadedXml
-          setXml(loadedXml)
-          setSaveState({ kind: 'ok', message: t('follow.synced') })
-        } catch {
-          // file vanished between stat and read: keep the current view
-        }
-      }
-    }, 1500)
-    return () => window.clearInterval(timer)
-  }, [root, api, selected, editorOpen, fileMtime])
 
   // File list auto-refresh: catch agent-created/deleted diagrams. Only runs
   // while the pane is visible — the list scan walks the workspace tree, so
@@ -1152,7 +980,6 @@ export function BoardView({
     setRenderResult(null)
     setRenderError(null)
     setSaveState({ kind: 'idle' })
-    setShowSource(false)
     launchEditor(root, null)
   }
 
@@ -1174,7 +1001,6 @@ export function BoardView({
         setXml('')
         setRenderResult(null)
         setRenderError(null)
-        setFileMtime(null)
         setLastKnownMtime(null)
       }
       setSaveState({ kind: 'ok', message: t('delete.ok', { path: targetPath }) })
@@ -1196,11 +1022,10 @@ export function BoardView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [confirmDeletePath, deleting])
 
-  // Periodic auto-save (every 5s) when editing in the embedded drawio editor
-  // or the XML source textarea. Every tick freezes an immutable snapshot tied
-  // to the current document session + iframe nonce + target path, and re-checks
-  // it after every async step so switching files can never overwrite another
-  // file with stale canvas XML.
+  // Periodic auto-save (every 5s) when editing in the embedded drawio editor.
+  // Every tick freezes an immutable snapshot tied to the current document
+  // session + iframe nonce + target path, and re-checks it after every async
+  // step so switching files can never overwrite another file with stale canvas XML.
   useEffect(() => {
     if (!autoSaveEnabled || root === '' || api === null) return
     const liveState = () => ({
@@ -1209,14 +1034,13 @@ export function BoardView({
       root: rootRef.current,
       selected: selectedRef.current,
       editorOpen: editorOpenRef.current,
-      showSource: showSourceRef.current,
+      showSource: false,
     })
     const timer = window.setInterval(() => {
       if (autoSavingRef.current || deleting || confirmDeletePath !== null) return
       void (async () => {
-        const mode = editorOpenRef.current ? 'editor' : 'source'
         const target = resolveAutoSaveTarget({
-          mode,
+          mode: 'editor',
           root: rootRef.current,
           selected: selectedRef.current,
           drafting: draftingRef.current,
@@ -1225,7 +1049,7 @@ export function BoardView({
           editorOpen: editorOpenRef.current,
           editorReady: editorReadyRef.current,
           draftLoaded: draftLoadedRef.current,
-          showSource: showSourceRef.current,
+          showSource: false,
           existingPaths: entriesRef.current?.map((item) => item.path),
         })
         if (target === null) return
@@ -1233,66 +1057,38 @@ export function BoardView({
         const snapshot: AutoSaveSnapshot = {
           sessionId: docSessionRef.current,
           editorNonce: editorNonceRef.current,
-          mode,
+          mode: 'editor',
           root: rootRef.current,
           path: target.path,
           wasNew: target.wasNew,
         }
 
-        if (mode === 'editor') {
-          autoSavingRef.current = true
-          try {
-            const exported = await requestEditorXml()
-            if (!isAutoSaveSnapshotValid(snapshot, liveState())) return
-            if (!shouldAutoSaveXml({
-              xml: exported,
-              lastSavedXml: lastSavedXmlRef.current,
-              baselineXml: editorBaselineXmlRef.current,
-              wasNew: snapshot.wasNew,
-              blankXml: BLANK_DIAGRAM_XML,
-            })) return
-            const content = await contentForDisk(snapshot.path, exported!)
-            if (content === null || !isAutoSaveSnapshotValid(snapshot, liveState())) return
-            const result = await api.save({ root: snapshot.root, path: snapshot.path, content })
-            if (docSessionRef.current !== snapshot.sessionId) return
-            lastSavedXmlRef.current = exported!
-            editorBaselineXmlRef.current = exported!
-            draftXmlRef.current = exported!
-            setXml(exported!)
-            setDrafting(false)
-            setSelected(result.path)
-            setLastKnownMtime(result.mtime)
-            setFileMtime(result.mtime)
-            setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
-            if (snapshot.wasNew) void refresh()
-          } catch {
-            // Silent on periodic auto-save failure; manual Save still reports errors.
-          } finally {
-            autoSavingRef.current = false
-          }
-          return
-        }
-
-        const sourceXml = xmlRef.current
-        if (!shouldAutoSaveXml({
-          xml: sourceXml,
-          lastSavedXml: lastSavedXmlRef.current,
-          baselineXml: null,
-          wasNew: false,
-          blankXml: BLANK_DIAGRAM_XML,
-        })) return
         autoSavingRef.current = true
         try {
-          const content = await contentForDisk(snapshot.path, sourceXml)
+          const exported = await requestEditorXml()
+          if (!isAutoSaveSnapshotValid(snapshot, liveState())) return
+          if (!shouldAutoSaveXml({
+            xml: exported,
+            lastSavedXml: lastSavedXmlRef.current,
+            baselineXml: editorBaselineXmlRef.current,
+            wasNew: snapshot.wasNew,
+            blankXml: BLANK_DIAGRAM_XML,
+          })) return
+          const content = await contentForDisk(snapshot.path, exported!)
           if (content === null || !isAutoSaveSnapshotValid(snapshot, liveState())) return
           const result = await api.save({ root: snapshot.root, path: snapshot.path, content })
           if (docSessionRef.current !== snapshot.sessionId) return
-          lastSavedXmlRef.current = sourceXml
+          lastSavedXmlRef.current = exported!
+          editorBaselineXmlRef.current = exported!
+          draftXmlRef.current = exported!
+          setXml(exported!)
+          setDrafting(false)
+          setSelected(result.path)
           setLastKnownMtime(result.mtime)
-          setFileMtime(result.mtime)
           setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
+          if (snapshot.wasNew) void refresh()
         } catch {
-          // Silent on periodic auto-save failure.
+          // Silent on periodic auto-save failure; manual Save still reports errors.
         } finally {
           autoSavingRef.current = false
         }
@@ -1375,30 +1171,6 @@ export function BoardView({
         >
           {t('action.copyPath')}
         </button>
-        {!editorOpen && (
-          <>
-            <button type="button" className={styles.btn} disabled={renderResult === null} title={t('zoom.out')} onClick={() => zoomBy(0.8)}>−</button>
-            <span className={styles.zoomLabel} title={t('zoom.tip')}>{zoomLabel}</span>
-            <button type="button" className={styles.btn} disabled={renderResult === null} title={t('zoom.in')} onClick={() => zoomBy(1.25)}>+</button>
-            <button
-              type="button"
-              className={zoomFit ? styles.btnActive : styles.btn}
-              disabled={renderResult === null}
-              title={t('zoom.fit')}
-              onClick={zoomReset}
-            >
-              {t('zoom.fit')}
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          className={showSource ? styles.btnActive : styles.btn}
-          title={t('source.tip')}
-          onClick={() => setShowSource((v) => !v)}
-        >
-          {t('action.source')}
-        </button>
         <button
           type="button"
           className={followEnabled ? styles.btnActive : styles.btn}
@@ -1431,21 +1203,6 @@ export function BoardView({
           onClick={openPopout}
         >
           {t('popout.open')}
-        </button>
-        <button
-          type="button"
-          className={root === '' || (selected === null && !drafting) ? styles.btnDisabled : editorOpen ? styles.btnActive : styles.btnPrimary}
-          disabled={root === '' || (selected === null && !drafting)}
-          onClick={() => {
-            if (editorOpen) closeEditor()
-            else if (drafting) {
-              bumpDocSession()
-              draftLoadedRef.current = false
-              launchEditor(root, null)
-            } else void openEditor()
-          }}
-        >
-          {editorOpen ? t('action.editorClose') : t('action.editor')}
         </button>
         {onClose !== undefined && (
           <button
@@ -1521,43 +1278,13 @@ export function BoardView({
               />
             </>
           ) : (
-            <>
-          <div className={styles.previewHeader}>
-            <span>{selected ?? t('editor.newFile')}</span>
-            {renderError !== null && <span className={styles.errorInline}>{t('render.err')}</span>}
-            {renderResult !== null && <span className={styles.stats}>{t('preview.stats', { vertices: renderResult.vertices, edges: renderResult.edges })}</span>}
-          </div>
-          <div className={styles.preview} ref={previewRef}>
-            {renderResult === null && renderError === null && <div className={styles.hint}>{t('preview.empty')}</div>}
-            {renderError !== null && <div className={styles.error}>{renderError}</div>}
-            {renderResult !== null && (
-              <div className={styles.previewScroll} ref={scrollRef}>
-                <div
-                  className={styles.previewSvg}
-                  style={naturalSize === null || zoomFit
-                    ? { width: '100%', height: '100%' }
-                    : { width: naturalSize.w * zoom, height: naturalSize.h * zoom }}
-                  dangerouslySetInnerHTML={{ __html: renderResult.svg }}
-                />
-              </div>
-            )}
-          </div>
-          {showSource && (
-            <>
-              <textarea
-                className={styles.editor}
-                value={xml}
-                spellCheck={false}
-                placeholder={t('editor.placeholder')}
-                onFocus={() => setUserEditing(true)}
-                onBlur={() => setUserEditing(false)}
-                onChange={(event) => setXml(event.target.value)}
-              />
-              {saveState.kind === 'err' && <div className={styles.errorBar}>{saveState.message}</div>}
-              {saveState.kind === 'ok' && <div className={styles.okBar}>{saveState.message}</div>}
-            </>
-          )}
-            </>
+            <div className={styles.preview}>
+              {renderError !== null ? (
+                <div className={styles.error}>{renderError}</div>
+              ) : (
+                <div className={styles.hint}>{t('preview.empty')}</div>
+              )}
+            </div>
           )}
         </div>
       </div>
