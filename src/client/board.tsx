@@ -116,6 +116,9 @@ export function BoardView({
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' })
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true)
+  const lastSavedXmlRef = useRef('')
+  const autoSavingRef = useRef(false)
   const [renderResult, setRenderResult] = useState<{ svg: string; vertices: number; edges: number } | null>(null)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [renderPending, setRenderPending] = useState(false)
@@ -258,7 +261,9 @@ export function BoardView({
       setDraftName(path.split('/').pop() ?? path)
       // An embedded SVG is a picture with the mxfile in `content`. The board
       // renders the mxfile; the file on disk stays the SVG.
-      setXml(diagramXmlForBoard(result.content))
+      const loadedXml = diagramXmlForBoard(result.content)
+      lastSavedXmlRef.current = loadedXml
+      setXml(loadedXml)
       setFileMtime(result.mtime)
       setLastKnownMtime(result.mtime)
       setSaveState({ kind: 'idle' })
@@ -420,8 +425,11 @@ export function BoardView({
         return
       }
       const result = await api.save({ root, path, content })
+      lastSavedXmlRef.current = contentXml
+      setDrafting(false)
       setSelected(result.path)
       setLastKnownMtime(result.mtime)
+      setFileMtime(result.mtime)
       setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
       void refresh()
     } catch (error) {
@@ -603,8 +611,11 @@ export function BoardView({
         return
       }
       const result = await api.save({ root, path, content })
+      lastSavedXmlRef.current = xml
+      setDrafting(false)
       setSelected(result.path)
       setLastKnownMtime(result.mtime)
+      setFileMtime(result.mtime)
       // Board state stays the mxfile the editor just saved, so the preview
       // keeps rendering. A `.svg` on disk is the embedded export instead.
       draftXmlRef.current = xml
@@ -945,6 +956,7 @@ export function BoardView({
   const newFile = (): void => {
     const name = `diagram-${Date.now().toString(36)}.drawio`
     draftXmlRef.current = BLANK_DIAGRAM_XML
+    lastSavedXmlRef.current = BLANK_DIAGRAM_XML
     draftLoadedRef.current = false
     setDrafting(true)
     setSelected(null)
@@ -994,6 +1006,66 @@ export function BoardView({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [confirmDeletePath, deleting])
+
+  // Periodic auto-save (every 5s) when editing in the embedded drawio editor
+  // or the XML source textarea. Only writes when the XML actually differs from
+  // the last saved snapshot.
+  useEffect(() => {
+    if (!autoSaveEnabled || root === '' || api === null) return
+    const timer = window.setInterval(() => {
+      if (autoSavingRef.current || deleting || confirmDeletePath !== null) return
+      void (async () => {
+        if (editorOpenRef.current) {
+          if (selectedRef.current === null && !draftingRef.current) return
+          if (draftingRef.current && !draftLoadedRef.current) return
+          autoSavingRef.current = true
+          try {
+            const exported = await requestEditorXml()
+            if (exported === null || exported.trim() === '') return
+            if (exported === lastSavedXmlRef.current) return
+            if (selectedRef.current === null && exported === BLANK_DIAGRAM_XML) return
+            const path = diagramSavePath(draftName, selectedRef.current, imageDir)
+            const content = await contentForDisk(path, exported)
+            if (content === null) return
+            const wasNew = selectedRef.current === null
+            const result = await api.save({ root, path, content })
+            lastSavedXmlRef.current = exported
+            draftXmlRef.current = exported
+            setXml(exported)
+            setDrafting(false)
+            setSelected(result.path)
+            setLastKnownMtime(result.mtime)
+            setFileMtime(result.mtime)
+            setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
+            if (wasNew) void refresh()
+          } catch {
+            // Silent on periodic auto-save failure; manual Save still reports errors.
+          } finally {
+            autoSavingRef.current = false
+          }
+          return
+        }
+        if (showSource && selectedRef.current !== null && xml.trim() !== '' && xml !== lastSavedXmlRef.current) {
+          autoSavingRef.current = true
+          try {
+            const path = selectedRef.current
+            const content = await contentForDisk(path, xml)
+            if (content === null) return
+            const result = await api.save({ root, path, content })
+            lastSavedXmlRef.current = xml
+            setLastKnownMtime(result.mtime)
+            setFileMtime(result.mtime)
+            setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
+          } catch {
+            // Silent on periodic auto-save failure.
+          } finally {
+            autoSavingRef.current = false
+          }
+        }
+      })()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [autoSaveEnabled, root, api, deleting, confirmDeletePath, draftName, imageDir, showSource, xml, requestEditorXml, contentForDisk, refresh])
 
   if (root === '') {
     return (
@@ -1100,6 +1172,14 @@ export function BoardView({
           onClick={() => setFollowEnabled((v) => !v)}
         >
           {followEnabled ? t('follow.on') : t('follow.off')}
+        </button>
+        <button
+          type="button"
+          className={autoSaveEnabled ? styles.btnActive : styles.btn}
+          title={t('autosave.tip')}
+          onClick={() => setAutoSaveEnabled((v) => !v)}
+        >
+          {autoSaveEnabled ? t('autosave.on') : t('autosave.off')}
         </button>
         <button
           type="button"
