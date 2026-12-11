@@ -969,7 +969,7 @@ export function BoardView({
 
   const newFile = (): void => {
     bumpDocSession()
-    const name = `diagram-${Date.now().toString(36)}.drawio`
+    const name = `diagram-${Date.now().toString(36)}.drawio.svg`
     draftXmlRef.current = BLANK_DIAGRAM_XML
     lastSavedXmlRef.current = BLANK_DIAGRAM_XML
     draftLoadedRef.current = false

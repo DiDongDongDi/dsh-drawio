@@ -50,8 +50,8 @@ export function drawioEditorUrl(options: { root: string; path: string | null }):
 
 /** Workspace-relative path for 「保存到项目」. */
 export function diagramSavePath(draftName: string, selected: string | null, defaultDir?: string): string {
-  const name = draftName.trim() === '' ? 'diagram.drawio' : draftName.trim()
-  const target = name.endsWith('.drawio') || name.endsWith('.xml') || name.endsWith('.svg') ? name : `${name}.drawio`
+  const name = draftName.trim() === '' ? 'diagram.drawio.svg' : draftName.trim()
+  const target = name.endsWith('.drawio') || name.endsWith('.xml') || name.endsWith('.svg') ? name : `${name}.drawio.svg`
   if (selected !== null) {
     const dir = !selected.includes('/') ? '' : selected.split('/').slice(0, -1).join('/')
     return dir === '' ? target : `${dir}/${target}`

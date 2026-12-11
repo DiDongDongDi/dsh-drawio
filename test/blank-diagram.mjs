@@ -39,11 +39,11 @@ check('a saved file is loaded once through the raw route', () => {
 })
 
 check('save path places new drafts under the configured image directory', () => {
-  assert.equal(diagramSavePath('', null), 'images/diagram.drawio')
-  assert.equal(diagramSavePath('flow', null), 'images/flow.drawio')
+  assert.equal(diagramSavePath('', null), 'images/diagram.drawio.svg')
+  assert.equal(diagramSavePath('flow', null), 'images/flow.drawio.svg')
   assert.equal(diagramSavePath('flow.drawio', null), 'images/flow.drawio')
   assert.equal(diagramSavePath('pic.svg', null), 'images/pic.svg')
-  assert.equal(diagramSavePath('flow', null, 'assets/diagrams'), 'assets/diagrams/flow.drawio')
+  assert.equal(diagramSavePath('flow', null, 'assets/diagrams'), 'assets/diagrams/flow.drawio.svg')
   assert.equal(diagramSavePath('docs/flow.drawio', null, 'assets/diagrams'), 'docs/flow.drawio')
 })
 
