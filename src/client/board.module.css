@@ -168,109 +168,25 @@
   min-height: 0;
 }
 
-.fileRow {
-  display: flex;
-  align-items: center;
-  border-radius: 4px;
-}
-.fileRow:hover {
-  background: var(--dsh-color-fill, #f7f8fa);
-}
-.fileRowActive {
-  background: color-mix(in srgb, var(--dsh-color-primary, #4080ff) 14%, transparent);
-}
-.fileRowActive:hover {
-  background: color-mix(in srgb, var(--dsh-color-primary, #4080ff) 18%, transparent);
-}
-
 .file {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1;
-  min-width: 0;
+  width: 100%;
   text-align: left;
   border: none;
   background: transparent;
   color: inherit;
-  padding: 5px 6px 5px 8px;
+  padding: 5px 8px;
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
 }
-
-.fileDeleteBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  margin-right: 2px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--dsh-color-text-2, #86909c);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+.file:hover {
+  background: var(--dsh-color-fill, #f7f8fa);
 }
-.fileRow:hover .fileDeleteBtn,
-.fileRowActive .fileDeleteBtn,
-.fileDeleteBtn:focus-visible {
-  opacity: 1;
-}
-.fileDeleteBtn:hover:not(:disabled) {
-  color: #d4380d;
-  background: color-mix(in srgb, #d4380d 12%, transparent);
-}
-.fileDeleteBtn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.confirmBackdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 50;
-  background: rgba(0, 0, 0, 0.42);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.confirmDialog {
-  width: min(360px, 100%);
-  background: var(--dsh-color-bg, #ffffff);
-  color: var(--dsh-color-text, #1d2129);
-  border: 1px solid var(--dsh-color-border, #e5e6eb);
-  border-radius: 8px;
-  padding: 16px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.confirmTitle {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.confirmBody {
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--dsh-color-text-2, #4e5969);
-  word-break: break-all;
-}
-
-.confirmActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
+.fileActive {
+  background: color-mix(in srgb, var(--dsh-color-primary, #4080ff) 14%, transparent);
 }
 
 .fileIcon {

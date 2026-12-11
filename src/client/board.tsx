@@ -33,7 +33,7 @@ export interface SessionListStore {
 
 const ICON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v13H4z"/><path d="M4 9h16"/><circle cx="7.5" cy="12.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12.5" r="1.2" fill="currentColor" stroke="none"/><path d="M9 17l3-3 2 2 2-3"/></svg>`
 
-const TRASH_ICON_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`
+const WARN_ICON_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.2" r="0.8" fill="currentColor" stroke="none"/></svg>`
 
 export { ICON_SVG }
 
@@ -1234,32 +1234,16 @@ export function BoardView({
             {entries === null && listError === null && <div className={styles.hint}>{t('files.loading')}</div>}
             {entries !== null && entries.length === 0 && listError === null && <div className={styles.hint}>{t('files.empty')}</div>}
             {entries?.map((entry) => (
-              <div
+              <button
                 key={entry.path}
-                className={selected === entry.path ? `${styles.fileRow} ${styles.fileRowActive}` : styles.fileRow}
+                type="button"
+                className={selected === entry.path ? `${styles.file} ${styles.fileActive}` : styles.file}
+                title={`${entry.path} · ${entry.size} B`}
+                onClick={() => void openFile(entry.path)}
               >
-                <button
-                  type="button"
-                  className={styles.file}
-                  title={`${entry.path} · ${entry.size} B`}
-                  onClick={() => void openFile(entry.path)}
-                >
-                  <span className={styles.fileIcon} dangerouslySetInnerHTML={{ __html: ICON_SVG }} />
-                  <span className={styles.fileName}>{entry.path}</span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.fileDeleteBtn}
-                  disabled={deleting}
-                  title={t('delete.fileTip', { path: entry.path })}
-                  aria-label={t('delete.fileTip', { path: entry.path })}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setConfirmDeletePath(entry.path)
-                  }}
-                  dangerouslySetInnerHTML={{ __html: TRASH_ICON_SVG }}
-                />
-              </div>
+                <span className={styles.fileIcon} dangerouslySetInnerHTML={{ __html: ICON_SVG }} />
+                <span className={styles.fileName}>{entry.path}</span>
+              </button>
             ))}
           </div>
         </div>
@@ -1338,28 +1322,107 @@ export function BoardView({
 
       {confirmDeletePath !== null && (
         <div
-          className={styles.confirmBackdrop}
           role="dialog"
           aria-modal="true"
           aria-labelledby="dsh-drawio-confirm-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(15, 23, 42, 0.45)',
+            backdropFilter: 'blur(2px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
           onClick={() => { if (!deleting) setConfirmDeletePath(null) }}
         >
-          <div className={styles.confirmDialog} onClick={(event) => event.stopPropagation()}>
-            <div id="dsh-drawio-confirm-title" className={styles.confirmTitle}>{t('delete.confirmTitle')}</div>
-            <div className={styles.confirmBody}>{t('delete.confirmBody', { path: confirmDeletePath })}</div>
-            <div className={styles.confirmActions}>
+          <div
+            style={{
+              width: 'min(400px, 100%)',
+              background: 'var(--dsh-color-bg, #ffffff)',
+              color: 'var(--dsh-color-text, #1d2129)',
+              border: '1px solid var(--dsh-color-border, #e5e6eb)',
+              borderRadius: '12px',
+              padding: '20px 22px',
+              boxShadow: '0 16px 40px rgba(0, 0, 0, 0.22)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '8px',
+                  background: 'rgba(212, 56, 13, 0.1)',
+                  color: '#d4380d',
+                  flex: 'none',
+                }}
+                dangerouslySetInnerHTML={{ __html: WARN_ICON_SVG }}
+              />
+              <div id="dsh-drawio-confirm-title" style={{ fontSize: '15px', fontWeight: 600, lineHeight: 1.4 }}>
+                {t('delete.confirmTitle')}
+              </div>
+            </div>
+            <div style={{ fontSize: '13px', lineHeight: 1.6, color: 'var(--dsh-color-text-2, #4e5969)' }}>
+              <div>{t('delete.confirmBody', { path: confirmDeletePath })}</div>
+              <div
+                style={{
+                  marginTop: '10px',
+                  padding: '8px 10px',
+                  borderRadius: '6px',
+                  background: 'var(--dsh-color-fill, #f7f8fa)',
+                  border: '1px solid var(--dsh-color-border, #e5e6eb)',
+                  fontFamily: "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace",
+                  fontSize: '12px',
+                  color: 'var(--dsh-color-text, #1d2129)',
+                  wordBreak: 'break-all',
+                }}
+              >
+                {confirmDeletePath}
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
               <button
                 type="button"
-                className={styles.btn}
                 disabled={deleting}
+                style={{
+                  border: '1px solid var(--dsh-color-border, #d9d9d9)',
+                  background: 'var(--dsh-color-fill, #f7f8fa)',
+                  color: 'var(--dsh-color-text, #1d2129)',
+                  borderRadius: '6px',
+                  padding: '6px 14px',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                  cursor: deleting ? 'default' : 'pointer',
+                  opacity: deleting ? 0.5 : 1,
+                }}
                 onClick={() => setConfirmDeletePath(null)}
               >
                 {t('delete.confirmCancel')}
               </button>
               <button
                 type="button"
-                className={styles.btnDanger}
                 disabled={deleting}
+                style={{
+                  border: '1px solid #d4380d',
+                  background: '#d4380d',
+                  color: '#ffffff',
+                  borderRadius: '6px',
+                  padding: '6px 16px',
+                  fontSize: '13px',
+                  fontWeight: 500,
+                  cursor: deleting ? 'default' : 'pointer',
+                  opacity: deleting ? 0.65 : 1,
+                }}
                 onClick={() => void confirmDelete()}
               >
                 {deleting ? t('delete.busy') : t('delete.confirmOk')}
