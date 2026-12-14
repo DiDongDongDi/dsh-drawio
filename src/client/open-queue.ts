@@ -21,6 +21,8 @@ export interface OpenTarget {
   path: string
   /** Workspace root the activity came from; undefined on hosts that omit it. */
   root?: string
+  /** Session id the activity came from; undefined when unknown (e.g. fs poll). */
+  sessionId?: string
   /**
    * Open the official editor after the file loads. Set for the markdown
    * preview hand-off; agent activity leaves it unset so a drawing does not
@@ -35,10 +37,12 @@ const listeners = new Set<(target: OpenTarget) => void>()
 /**
  * Remember (and notify) a file to open.
  * @param edit - also open the official editor (markdown image preview).
+ * @param sessionId - owning session id, when known.
  */
-export function queueOpenPath(path: string, root?: string, edit = false): void {
+export function queueOpenPath(path: string, root?: string, edit = false, sessionId?: string): void {
   const target: OpenTarget = { path }
   if (typeof root === 'string' && root !== '') target.root = root
+  if (typeof sessionId === 'string' && sessionId !== '') target.sessionId = sessionId
   if (edit) target.edit = true
   queue.push(target)
   if (queue.length > 20) queue.shift()
@@ -51,9 +55,23 @@ export function queueOpenPath(path: string, root?: string, edit = false): void {
   }
 }
 
-/** Take all queued targets (oldest first); the caller opens the most recent. */
-export function drainOpenPaths(): OpenTarget[] {
-  return queue.splice(0)
+/**
+ * Take queued targets (oldest first). When a predicate is provided, only
+ * matching targets are removed and returned so other sessions keep theirs.
+ */
+export function drainOpenPaths(predicate?: (target: OpenTarget) => boolean): OpenTarget[] {
+  if (predicate === undefined) return queue.splice(0)
+  const matched: OpenTarget[] = []
+  for (let i = 0; i < queue.length; ) {
+    const entry = queue[i]!
+    if (predicate(entry)) {
+      matched.push(entry)
+      queue.splice(i, 1)
+    } else {
+      i += 1
+    }
+  }
+  return matched
 }
 
 /** React to live open-path events (returns the disposer). */

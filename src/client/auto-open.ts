@@ -27,14 +27,59 @@
 /** The mobile breakpoint the shells' narrow layouts use. */
 export const NARROW_VIEWPORT_PX = 767
 
+/** Minimal session-list summary shape for parent/subagent lineage checks. */
+export interface SessionLineageEntry {
+  parentId?: string
+  origin?: string
+}
+
+/**
+ * Whether an activity event belongs to the target session (or one of its
+ * subagent descendants).
+ *
+ * Activities without a `sessionId` (for example, filesystem polling from
+ * `DiagramWatchService`) cannot be attributed to a specific conversation and
+ * therefore never match — preventing unrelated sessions from popping open.
+ */
+export function isActivityForSession(
+  activitySessionId: string | undefined,
+  targetSessionId: string | undefined,
+  sessionsById?: Record<string, SessionLineageEntry | undefined>,
+): boolean {
+  if (typeof activitySessionId !== 'string' || activitySessionId === '') return false
+  if (typeof targetSessionId !== 'string' || targetSessionId === '') return false
+  if (activitySessionId === targetSessionId) return true
+  if (sessionsById === undefined) return false
+
+  const seen = new Set<string>([activitySessionId])
+  let cursor: string | undefined = activitySessionId
+  while (cursor !== undefined) {
+    const entry: SessionLineageEntry | undefined = sessionsById[cursor]
+    if (entry === undefined || entry.origin !== 'subagent') return false
+    const parentId: string | undefined = entry.parentId
+    if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return false
+    if (parentId === targetSessionId) return true
+    seen.add(parentId)
+    cursor = parentId
+  }
+  return false
+}
+
 /**
  * Decide whether one activity event may reveal the board.
  * @param input - whether the reveal is enabled, whether the event is replay,
- *   and the current viewport width.
+ *   the current viewport width, and whether the activity belongs to the
+ *   currently mounted session.
  * @returns true when the board may open itself.
  */
-export function shouldAutoOpen(input: { enabled: boolean; replay: boolean; viewportWidth: number }): boolean {
+export function shouldAutoOpen(input: {
+  enabled: boolean
+  replay: boolean
+  viewportWidth: number
+  sessionMatches?: boolean
+}): boolean {
   if (!input.enabled) return false
   if (input.replay) return false
+  if (input.sessionMatches === false) return false
   return input.viewportWidth > NARROW_VIEWPORT_PX
 }

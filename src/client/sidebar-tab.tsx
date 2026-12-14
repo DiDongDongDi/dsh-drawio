@@ -125,7 +125,7 @@ interface TabActions {
  */
 interface TabSeatProps {
   /** The seat's information hook: returns the live tab information. */
-  useTabInfo?: () => { tab?: { actions?: TabActions; navigation?: { address?: string; revision?: number } } }
+  useTabInfo?: () => { tab?: { sessionId?: string; actions?: TabActions; navigation?: { address?: string; revision?: number } } }
 }
 
 /** What `mountDrawioSidebarTab` needs to draw the board inside the tab. */
@@ -167,6 +167,7 @@ function TabBody(props: TabSeatProps & DrawioTabDeps): JSX.Element {
       makeApi={props.makeApi}
       sessions={props.sessions}
       fontFamily={props.fontFamily}
+      sessionId={info?.tab?.sessionId}
       onClose={narrow ? (): void => { props.controller.close() } : undefined}
       narrowClose={narrow}
       openRequest={openRequestOf(info)}

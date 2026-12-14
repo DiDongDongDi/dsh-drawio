@@ -82,6 +82,7 @@ export default defineConfig([
     entry: {
       'workspace-root': 'src/client/workspace-root.ts',
       'auto-open': 'src/client/auto-open.ts',
+      'open-queue': 'src/client/open-queue.ts',
       // The per-browser preference store (toggle override vs host default):
       // pure, storage-injectable, and the precedence is what test/prefs.mjs pins.
       'prefs': 'src/client/prefs.ts',

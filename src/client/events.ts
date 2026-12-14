@@ -19,6 +19,8 @@ export interface DrawioActivityEvent {
   path?: string
   /** Registered workspace root the activity was attributed to, when known. */
   root?: string
+  /** Session id of the agent that triggered this activity, when known. */
+  sessionId?: string
   /** Epoch millis when the activity was broadcast (present on host events). */
   time?: number
 }

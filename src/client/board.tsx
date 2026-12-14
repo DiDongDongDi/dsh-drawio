@@ -11,6 +11,7 @@ import type { JSX } from 'react'
 import type { DrawioRemote } from './api.ts'
 import type { ListEntry } from '../protocol.ts'
 import { diagramToSvg, parseDiagrams } from '../translate.ts'
+import { isActivityForSession, type SessionLineageEntry } from './auto-open.ts'
 import { isAutoSaveSnapshotValid, resolveAutoSaveTarget, shouldAutoSaveXml, type AutoSaveSnapshot } from './autosave-guard.ts'
 import { BLANK_DIAGRAM_XML, diagramSavePath, draftLoadStep, drawioEditorUrl } from './blank-diagram.ts'
 import { diagramXmlForBoard, svgTextFromExport } from './embedded-svg.ts'
@@ -29,7 +30,7 @@ import styles from './board.module.css'
  */
 export interface SessionListStore {
   subscribe: (listener: () => void) => () => void
-  getSnapshot: () => { byId: Record<string, { cwd?: string }> }
+  getSnapshot: () => { byId: Record<string, { cwd?: string; parentId?: string; origin?: string }> }
 }
 
 const ICON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v13H4z"/><path d="M4 9h16"/><circle cx="7.5" cy="12.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12.5" r="1.2" fill="currentColor" stroke="none"/><path d="M9 17l3-3 2 2 2-3"/></svg>`
@@ -65,6 +66,7 @@ export function BoardView({
   makeApi,
   sessions,
   fontFamily,
+  sessionId,
   onClose,
   narrowClose = false,
   openRequest = null,
@@ -74,6 +76,8 @@ export function BoardView({
   makeApi: (root: string) => DrawioRemote
   sessions: SessionListStore
   fontFamily: string
+  /** Owning session id for this tab instance, when mounted inside a session seat. */
+  sessionId?: string
   /**
    * Collapse or close the board, whenever the host has a way to do it.
    *
@@ -911,8 +915,27 @@ export function BoardView({
   // was, instead of raising an error the user cannot act on.
   useEffect(() => {
     if (root === '' || api === null) return
+    const targetBelongsToBoard = (target: OpenTarget): boolean => {
+      if (target.root !== undefined && target.root !== root) return false
+      if (sessionId !== undefined) {
+        if (target.sessionId !== undefined) {
+          let byId: Record<string, SessionLineageEntry | undefined> | undefined
+          try {
+            byId = sessions.getSnapshot()?.byId
+          } catch {
+            byId = undefined
+          }
+          return isActivityForSession(target.sessionId, sessionId, byId)
+        }
+        // Unscoped filesystem poll events (no sessionId) must not hijack a
+        // session-scoped board onto an unrelated diagram — only reload when
+        // this board is already showing that exact file.
+        return selectedRef.current === target.path
+      }
+      return true
+    }
     const openIfNew = (target: OpenTarget): void => {
-      if (target.root !== undefined && target.root !== root) return
+      if (!targetBelongsToBoard(target)) return
       void (async () => {
         const switched = selectedRef.current !== target.path
         if (switched) {
@@ -926,10 +949,10 @@ export function BoardView({
       })()
     }
     const unsubscribe = subscribeOpenPath(openIfNew)
-    const queued = drainOpenPaths()
+    const queued = drainOpenPaths(targetBelongsToBoard)
     if (queued.length > 0) openIfNew(queued[queued.length - 1]!)
     return unsubscribe
-  }, [root, api, openFile, bumpDocSession, launchEditor])
+  }, [root, api, sessionId, sessions, openFile, bumpDocSession, launchEditor])
 
   // File list auto-refresh: catch agent-created/deleted diagrams. Only runs
   // while the pane is visible — the list scan walks the workspace tree, so

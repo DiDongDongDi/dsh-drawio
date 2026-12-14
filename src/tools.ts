@@ -92,18 +92,25 @@ const RESULT_SCHEMA = {
  * @param fallbackPath - the agent's own path, used when no workspace matches
  *   (absent when the tool worked on inline XML rather than a file).
  */
+function sessionIdOf(exec: unknown): string | undefined {
+  const id = (exec as { agent?: { session?: { id?: unknown } } } | undefined)?.agent?.session?.id
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
 function announceActivity(
   ctx: Context,
   kind: 'edit' | 'render' | 'template',
   absPath: string | undefined,
   fallbackPath: string | undefined,
+  sessionId?: string,
 ): void {
   const root = absPath === undefined ? undefined : workspaceRootOf(ctx, absPath)
+  const scope = sessionId !== undefined ? { sessionId } : {}
   if (root === undefined || absPath === undefined) {
-    broadcastDrawioActivity(fallbackPath === undefined ? { kind } : { kind, path: fallbackPath })
+    broadcastDrawioActivity(fallbackPath === undefined ? { kind, ...scope } : { kind, path: fallbackPath, ...scope })
     return
   }
-  broadcastDrawioActivity({ kind, path: relative(root, absPath).replaceAll('\\', '/'), root })
+  broadcastDrawioActivity({ kind, path: relative(root, absPath).replaceAll('\\', '/'), root, ...scope })
 }
 
 /** Count vertices/edges across the whole cell tree. */
@@ -121,10 +128,19 @@ function countCells(diagram: Diagram): { vertices: number; edges: number } {
   return { vertices, edges }
 }
 
-/** The current session's cwd, best effort ('' when unknown). */
-function sessionCwd(ctx: Context): string {
+/** The calling session's cwd (falling back to the newest session with a cwd). */
+function sessionCwd(ctx: Context, sessionId?: string): string {
   try {
     const sessions = ctx.sessions.list()
+    if (sessionId !== undefined) {
+      for (const item of sessions) {
+        const session = item as unknown as { id?: unknown; meta?: { cwd?: unknown }; cwd?: unknown }
+        if (session.id === sessionId) {
+          const cwd = session.meta?.cwd ?? session.cwd
+          if (typeof cwd === 'string' && cwd !== '') return cwd
+        }
+      }
+    }
     for (let i = sessions.length - 1; i >= 0; i -= 1) {
       const session = sessions[i] as unknown as { meta?: { cwd?: unknown }; cwd?: unknown }
       const cwd = session.meta?.cwd ?? session.cwd
@@ -137,10 +153,10 @@ function sessionCwd(ctx: Context): string {
 }
 
 /** Resolve a tool path argument to an absolute path ('' when unresolvable). */
-function resolvePathArg(ctx: Context, path: string | undefined): string {
+function resolvePathArg(ctx: Context, path: string | undefined, sessionId?: string): string {
   if (path === undefined || path === '') return ''
   if (isAbsolute(path)) return path
-  const cwd = sessionCwd(ctx)
+  const cwd = sessionCwd(ctx, sessionId)
   return cwd === '' ? '' : resolve(cwd, path)
 }
 
@@ -149,6 +165,7 @@ async function resolveSource(
   ctx: Context,
   path: string | undefined,
   xml: string | undefined,
+  sessionId?: string,
 ): Promise<{ ok: true; content: string; label: string; absPath: string } | { ok: false; error: string }> {
   if ((path === undefined || path === '') && (xml === undefined || xml === '')) {
     return { ok: false, error: 'provide one of path (workspace .drawio file) or xml (inline diagram content)' }
@@ -159,7 +176,7 @@ async function resolveSource(
   if (xml !== undefined && xml !== '') {
     return { ok: true, content: xml, label: 'inline xml', absPath: '' }
   }
-  const abs = resolvePathArg(ctx, path)
+  const abs = resolvePathArg(ctx, path, sessionId)
   if (abs === '') return { ok: false, error: `cannot resolve path "${path}": no session workspace known; pass an absolute path` }
   const { readFile } = await import('node:fs/promises')
   try {
@@ -232,9 +249,9 @@ function validateTool(ctx: Context): ToolDefinition {
       schema: RESULT_SCHEMA,
       render: (_args, value) => [{ type: 'text', text: renderResultText(value as DrawioToolResult) }],
     },
-    async execute(args) {
+    async execute(args, exec) {
       const { path, xml } = args as { path?: string; xml?: string }
-      const source = await resolveSource(ctx, path, xml)
+      const source = await resolveSource(ctx, path, xml, sessionIdOf(exec))
       if (!source.ok) {
         return { ok: false, action: 'validate', source: '', diagrams: 0, vertices: 0, edges: 0, issues: [], files: [], error: source.error }
       }
@@ -270,9 +287,10 @@ function renderTool(ctx: Context, config: Config): ToolDefinition {
         return blocks
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       const { path, xml, out, preview } = args as { path?: string; xml?: string; out?: string; preview?: boolean }
-      const source = await resolveSource(ctx, path, xml)
+      const callerSessionId = sessionIdOf(exec)
+      const source = await resolveSource(ctx, path, xml, callerSessionId)
       if (!source.ok) {
         return { ok: false, action: 'render', source: '', diagrams: 0, vertices: 0, edges: 0, issues: [], files: [], error: source.error }
       }
@@ -294,7 +312,7 @@ function renderTool(ctx: Context, config: Config): ToolDefinition {
           const pngPath = await writeOutput(ctx, source.absPath, '.png', png)
           if (pngPath !== null) files.push(pngPath)
         }
-        announceActivity(ctx, 'render', source.absPath, path)
+        announceActivity(ctx, 'render', source.absPath, path, callerSessionId)
         // `preview` declares "default true": only an explicit false opts out
         // (matching drawio_edit's `preview !== false`).
         if (preview === false) return { ...result, files }
@@ -483,12 +501,13 @@ function editTool(ctx: Context, config: Config): ToolDefinition {
         return blocks
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       const { path, ops: rawOps, preview } = args as { path?: string; ops?: unknown; preview?: boolean }
+      const callerSessionId = sessionIdOf(exec)
       if (typeof path !== 'string' || path === '') {
         return { ok: false, action: 'edit', source: '', diagrams: 0, vertices: 0, edges: 0, issues: [], files: [], error: 'path is required' }
       }
-      const source = await resolveSource(ctx, path, undefined)
+      const source = await resolveSource(ctx, path, undefined, callerSessionId)
       if (!source.ok) {
         return { ok: false, action: 'edit', source: path, diagrams: 0, vertices: 0, edges: 0, issues: [], files: [], error: source.error }
       }
@@ -545,7 +564,7 @@ function editTool(ctx: Context, config: Config): ToolDefinition {
         return { ...result, ok: false, error: `write failed: ${error instanceof Error ? error.message : String(error)}` }
       }
       result.files.push(source.absPath)
-      announceActivity(ctx, 'edit', source.absPath, path)
+      announceActivity(ctx, 'edit', source.absPath, path, callerSessionId)
       // Inline preview.
       if (preview !== false && parsed.ok) {
         try {
@@ -586,12 +605,13 @@ function templateTool(): ToolDefinition {
       schema: RESULT_SCHEMA,
       render: (_args, value) => [{ type: 'text', text: renderResultText(value as DrawioToolResult) }],
     },
-    async execute(args) {
+    async execute(args, exec) {
       const { kind, title } = args as { kind?: string; title?: string }
+      const callerSessionId = sessionIdOf(exec)
       const safeKind = (KIND_DESCRIPTIONS as Record<string, string>)[kind ?? ''] !== undefined ? kind! : 'flowchart'
       const name = typeof title === 'string' && title !== '' ? title : safeKind
       const xml = buildTemplate(safeKind as keyof typeof KIND_DESCRIPTIONS, name)
-      broadcastDrawioActivity({ kind: 'template' })
+      broadcastDrawioActivity(callerSessionId !== undefined ? { kind: 'template', sessionId: callerSessionId } : { kind: 'template' })
       return {
         ok: true,
         action: 'template',

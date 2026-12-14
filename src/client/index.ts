@@ -23,7 +23,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { subscribeDrawioEvents } from './events.ts'
 import { queueOpenPath } from './open-queue.ts'
 import { noteActivityRoot } from './workspace-root.ts'
-import { shouldAutoOpen } from './auto-open.ts'
+import { isActivityForSession, shouldAutoOpen, type SessionLineageEntry } from './auto-open.ts'
 import { autoOpenEnabled, setHostAutoOpen } from './prefs.ts'
 import { mountHeaderEntry } from './header-entry.ts'
 import { mountDrawioSidebarTab, TAB_KIND } from './sidebar-tab.tsx'
@@ -170,17 +170,45 @@ export async function apply(ctx: ClientContext): Promise<void> {
   // narrow-styles.ts.
   disposers.push(installNarrowStyles())
 
-  // Agent drawio activity -> point the board at the file the agent is drawing,
-  // and (live events only, screen permitting) reveal the board. The path goes
-  // through the open queue rather than a window event: the SSE replay can
-  // arrive before the board tree has mounted its listeners, and the board
-  // drains the queue once a root is available.
-  disposers.push(subscribeDrawioEvents(({ activity, replay }) => {
-    noteActivityRoot(activity.root)
-    if (typeof activity.path === 'string' && activity.path !== '') {
-      queueOpenPath(activity.path, activity.root)
+  const readMountedSessionId = (): string | undefined => {
+    try {
+      const value = face?.mounted?.getSnapshot()
+      return typeof value === 'string' && value !== '' ? value : undefined
+    } catch {
+      return undefined
     }
-    if (shouldAutoOpen({ enabled: autoOpenEnabled(), replay, viewportWidth: viewportWidth() })) {
+  }
+
+  const readSessionsById = (): Record<string, SessionLineageEntry | undefined> | undefined => {
+    try {
+      const snap = (ctx.sessions.list as unknown as SessionListStore).getSnapshot()
+      return snap?.byId
+    } catch {
+      return undefined
+    }
+  }
+
+  // Agent drawio activity -> point the board at the file the agent is drawing,
+  // and (live events only, screen permitting, and ONLY when the event belongs
+  // to the currently mounted session or one of its subagents) reveal the board.
+  // The path goes through the open queue rather than a window event: the SSE
+  // replay can arrive before the board tree has mounted its listeners, and the
+  // board drains only entries matching its own session once a root is ready.
+  disposers.push(subscribeDrawioEvents(({ activity, replay }) => {
+    const mountedSessionId = readMountedSessionId()
+    const sessionMatches = isActivityForSession(activity.sessionId, mountedSessionId, readSessionsById())
+    if (sessionMatches) {
+      noteActivityRoot(activity.root)
+    }
+    if (typeof activity.path === 'string' && activity.path !== '') {
+      queueOpenPath(activity.path, activity.root, false, activity.sessionId)
+    }
+    if (shouldAutoOpen({
+      enabled: autoOpenEnabled(),
+      replay,
+      viewportWidth: viewportWidth(),
+      sessionMatches,
+    })) {
       controller.reveal()
     }
   }))
@@ -195,7 +223,7 @@ export async function apply(ctx: ClientContext): Promise<void> {
     if (typeof record.path !== 'string' || record.path === '') return
     const root = typeof record.root === 'string' && record.root !== '' ? record.root : undefined
     if (root !== undefined) noteActivityRoot(root)
-    queueOpenPath(record.path, root, record.edit === true)
+    queueOpenPath(record.path, root, record.edit === true, readMountedSessionId())
     controller.reveal()
   }
   window.addEventListener('dsh-drawio:open-file', onOpenFile)

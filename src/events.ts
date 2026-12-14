@@ -25,6 +25,8 @@ export interface DrawioActivity {
    * selection is available (and tells the board which workspace drew).
    */
   root?: string
+  /** Session id of the agent that triggered this activity, when known. */
+  sessionId?: string
   /** Epoch millis when the activity was broadcast (replay dedupe on the client). */
   time?: number
 }
