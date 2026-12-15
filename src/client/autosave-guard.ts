@@ -123,3 +123,39 @@ export function shouldAutoSaveXml(input: {
   if (input.wasNew && input.xml === input.blankXml) return false
   return true
 }
+
+export interface ExternalChangeCheckInput {
+  mtime: number | null
+  lastKnownMtime: number | null
+  localSaveInFlight: boolean
+  pollSaveGen: number
+  currentSaveGen: number
+}
+
+/**
+ * Decide whether a polled file mtime warrants reading the file to check for an
+ * external edit. Any local save in flight or completed since the poll began
+ * invalidates the sample so our own writes can never trigger an external reload.
+ */
+export function shouldInspectExternalChange(input: ExternalChangeCheckInput): boolean {
+  if (input.localSaveInFlight) return false
+  if (input.pollSaveGen !== input.currentSaveGen) return false
+  if (input.mtime === null || input.lastKnownMtime === null) return false
+  return input.mtime > input.lastKnownMtime
+}
+
+/**
+ * Confirm that disk XML genuinely differs from what this board last saved or
+ * loaded, so mtime-only touches or our own writes never reload the editor.
+ */
+export function isExternalXmlDifferent(input: {
+  diskXml: string
+  lastSavedXml: string
+  baselineXml: string | null
+}): boolean {
+  const disk = input.diskXml.trim()
+  if (disk === '') return false
+  if (disk === input.lastSavedXml.trim()) return false
+  if (input.baselineXml !== null && disk === input.baselineXml.trim()) return false
+  return true
+}

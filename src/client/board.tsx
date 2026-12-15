@@ -12,7 +12,14 @@ import type { DrawioRemote } from './api.ts'
 import type { ListEntry } from '../protocol.ts'
 import { diagramToSvg, parseDiagrams } from '../translate.ts'
 import { isActivityForSession, type SessionLineageEntry } from './auto-open.ts'
-import { isAutoSaveSnapshotValid, resolveAutoSaveTarget, shouldAutoSaveXml, type AutoSaveSnapshot } from './autosave-guard.ts'
+import {
+  isAutoSaveSnapshotValid,
+  isExternalXmlDifferent,
+  resolveAutoSaveTarget,
+  shouldAutoSaveXml,
+  shouldInspectExternalChange,
+  type AutoSaveSnapshot,
+} from './autosave-guard.ts'
 import { BLANK_DIAGRAM_XML, diagramSavePath, draftLoadStep, drawioEditorUrl } from './blank-diagram.ts'
 import { diagramXmlForBoard, svgTextFromExport } from './embedded-svg.ts'
 import { t } from './i18n.ts'
@@ -233,10 +240,17 @@ export function BoardView({
     if (showFiles) void refresh()
   }, [refresh, showFiles])
 
-  // Baseline for the editor's external-change poll. Declared up here because
-  // opening a file (below) has to move it, or the next poll treats that read
-  // as someone else's save and reloads the editor.
-  const [lastKnownMtime, setLastKnownMtime] = useState<number | null>(null)
+  // Baseline for the editor's external-change poll. Stored in a ref so writes
+  // update it synchronously (avoiding stale-closure races with the 2.5s poll).
+  const lastKnownMtimeRef = useRef<number | null>(null)
+  /** Number of local disk saves currently in flight; pauses external-change polling. */
+  const localSaveInFlightRef = useRef(0)
+  /** Monotonic counter bumped on every local save start/finish to invalidate in-flight polls. */
+  const localSaveGenRef = useRef(0)
+
+  const recordKnownMtime = useCallback((mtime: number | null): void => {
+    lastKnownMtimeRef.current = mtime
+  }, [])
 
   // ---- open one file -------------------------------------------------------
   const openFile = useCallback(async (path: string, quiet = false): Promise<boolean> => {
@@ -254,7 +268,7 @@ export function BoardView({
       lastSavedXmlRef.current = loadedXml
       draftXmlRef.current = loadedXml
       setXml(loadedXml)
-      setLastKnownMtime(result.mtime)
+      recordKnownMtime(result.mtime)
       setSaveState({ kind: 'idle' })
       // Always open the file in the embedded drawio editor with a fresh iframe
       // so the previous canvas can never leak into auto-save.
@@ -431,16 +445,23 @@ export function BoardView({
         setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
         return
       }
-      const result = await api.save({ root: targetRoot, path: targetPath, content })
-      if (docSessionRef.current !== session) return
-      lastSavedXmlRef.current = contentXml
-      editorBaselineXmlRef.current = contentXml
-      editorReadyRef.current = editorOpenRef.current
-      setDrafting(false)
-      setSelected(result.path)
-      setLastKnownMtime(result.mtime)
-      setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
-      void refresh()
+      localSaveInFlightRef.current += 1
+      localSaveGenRef.current += 1
+      try {
+        const result = await api.save({ root: targetRoot, path: targetPath, content })
+        if (docSessionRef.current !== session) return
+        lastSavedXmlRef.current = contentXml
+        editorBaselineXmlRef.current = contentXml
+        editorReadyRef.current = editorOpenRef.current
+        setDrafting(false)
+        setSelected(result.path)
+        recordKnownMtime(result.mtime)
+        localSaveGenRef.current += 1
+        setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
+        void refresh()
+      } finally {
+        localSaveInFlightRef.current = Math.max(0, localSaveInFlightRef.current - 1)
+      }
     } catch (error) {
       if (docSessionRef.current !== session) return
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
@@ -538,7 +559,17 @@ export function BoardView({
       }
       const fileName = wikiSvgFileName(selected, draftName)
       const rel = wikiRelativePath(imageDir, fileName)
-      await api.save({ root, path: rel, content: svg })
+      localSaveInFlightRef.current += 1
+      localSaveGenRef.current += 1
+      try {
+        const saved = await api.save({ root, path: rel, content: svg })
+        if (selectedRef.current === saved.path) {
+          recordKnownMtime(saved.mtime)
+        }
+        localSaveGenRef.current += 1
+      } finally {
+        localSaveInFlightRef.current = Math.max(0, localSaveInFlightRef.current - 1)
+      }
       await navigator.clipboard.writeText(wikiEmbed(fileName))
       setSaveState({ kind: 'ok', message: t('wiki.copied', { name: fileName }) })
     } catch (error) {
@@ -573,7 +604,7 @@ export function BoardView({
         lastSavedXmlRef.current = loadedXml
         draftXmlRef.current = loadedXml
         setXml(loadedXml)
-        setLastKnownMtime(result.mtime)
+        recordKnownMtime(result.mtime)
         setSaveState({ kind: 'idle' })
         launchEditor(root, rel)
       } catch (error) {
@@ -598,19 +629,26 @@ export function BoardView({
         setSaveState({ kind: 'err', message: t('save.svgExportFailed') })
         return
       }
-      const result = await api.save({ root: targetRoot, path, content })
-      if (docSessionRef.current !== session) return
-      lastSavedXmlRef.current = xml
-      editorBaselineXmlRef.current = xml
-      setDrafting(false)
-      setSelected(result.path)
-      setLastKnownMtime(result.mtime)
-      // Board state stays the mxfile the editor just saved, so background SVG
-      // export keeps working. A `.svg` on disk is the embedded export instead.
-      draftXmlRef.current = xml
-      setXml(xml)
-      setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
-      void refresh()
+      localSaveInFlightRef.current += 1
+      localSaveGenRef.current += 1
+      try {
+        const result = await api.save({ root: targetRoot, path, content })
+        if (docSessionRef.current !== session) return
+        lastSavedXmlRef.current = xml
+        editorBaselineXmlRef.current = xml
+        setDrafting(false)
+        setSelected(result.path)
+        recordKnownMtime(result.mtime)
+        localSaveGenRef.current += 1
+        // Board state stays the mxfile the editor just saved, so background SVG
+        // export keeps working. A `.svg` on disk is the embedded export instead.
+        draftXmlRef.current = xml
+        setXml(xml)
+        setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
+        void refresh()
+      } finally {
+        localSaveInFlightRef.current = Math.max(0, localSaveInFlightRef.current - 1)
+      }
     } catch (error) {
       if (docSessionRef.current !== session) return
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
@@ -830,7 +868,10 @@ export function BoardView({
   const syncSavedFromPopout = useCallback((saved: { root?: string; path?: string; mtime?: number }, popback: boolean): void => {
     const sameFile = saved.root === root && saved.path === selected && root !== '' && selected !== null
     if (sameFile) {
-      if (typeof saved.mtime === 'number') setLastKnownMtime(saved.mtime)
+      if (typeof saved.mtime === 'number') {
+        recordKnownMtime(saved.mtime)
+        localSaveGenRef.current += 1
+      }
       bumpDocSession()
       launchEditor(root, selected)
       setSaveState({ kind: 'ok', message: popback ? t('popback.done') : `${t('save.ok')}: ${selected}` })
@@ -846,7 +887,7 @@ export function BoardView({
         // Tab already closed: nothing to tell.
       }
     }
-  }, [root, selected, bumpDocSession, launchEditor, refresh])
+  }, [root, selected, bumpDocSession, launchEditor, refresh, recordKnownMtime])
 
   const openPopout = useCallback((): void => {
     if (root === '' || selected === null) return
@@ -882,28 +923,87 @@ export function BoardView({
     return () => window.removeEventListener('message', onMessage)
   }, [syncSavedFromPopout])
 
-  // External change -> auto-reload the editor (the agent may have just edited
-  // the file). Cheap stat poll (no content transfer); falls back to a full
-  // read on hosts without the /stat route. The reload itself re-reads via
-  // ?url=, so only the mtime is ever needed here. Only reload when the mtime
-  // moved without this editor writing it.
+  // External change -> reload the editor cleanly (the agent may have just
+  // edited the file). Uses a cheap stat poll guarded against local saves (via
+  // localSaveInFlightRef + localSaveGenRef + synchronous lastKnownMtimeRef)
+  // and verifies that the disk XML actually differs before applying an
+  // in-place `load` message (avoiding a full iframe teardown/remount).
   useEffect(() => {
     if (!editorOpen || root === '' || api === null || selected === null || drafting) return
-    const timer = setInterval(async () => {
-      if (!followRef.current) return
-      const mtime = await fileMtimeOf(api, root, selected)
-      if (mtime === null || mtime === lastKnownMtime) return
-      if (selectedRef.current !== selected || rootRef.current !== root) return
-      const wasExternalSave = lastKnownMtime !== null && mtime > lastKnownMtime
-      setLastKnownMtime(mtime)
-      if (wasExternalSave) {
-        bumpDocSession()
-        launchEditor(root, selected)
-        setSaveState({ kind: 'ok', message: t('editor.externalReload') })
-      }
+    let cancelled = false
+    let polling = false
+    const timer = window.setInterval(() => {
+      if (cancelled || polling || !followRef.current) return
+      if (localSaveInFlightRef.current > 0 || autoSavingRef.current) return
+      polling = true
+      const pollSaveGen = localSaveGenRef.current
+      const pollSession = docSessionRef.current
+      void (async () => {
+        try {
+          const mtime = await fileMtimeOf(api, root, selected)
+          if (cancelled || docSessionRef.current !== pollSession) return
+          if (selectedRef.current !== selected || rootRef.current !== root) return
+          if (lastKnownMtimeRef.current === null && mtime !== null) {
+            recordKnownMtime(mtime)
+            return
+          }
+          if (!shouldInspectExternalChange({
+            mtime,
+            lastKnownMtime: lastKnownMtimeRef.current,
+            localSaveInFlight: localSaveInFlightRef.current > 0 || autoSavingRef.current,
+            pollSaveGen,
+            currentSaveGen: localSaveGenRef.current,
+          })) {
+            return
+          }
+          const readResult = await api.read({ root, path: selected })
+          if (cancelled || docSessionRef.current !== pollSession) return
+          if (selectedRef.current !== selected || rootRef.current !== root) return
+          if (localSaveInFlightRef.current > 0 || autoSavingRef.current || localSaveGenRef.current !== pollSaveGen) {
+            return
+          }
+          recordKnownMtime(readResult.mtime)
+          const diskXml = diagramXmlForBoard(readResult.content)
+          if (!isExternalXmlDifferent({
+            diskXml,
+            lastSavedXml: lastSavedXmlRef.current,
+            baselineXml: editorBaselineXmlRef.current,
+          })) {
+            return
+          }
+          lastSavedXmlRef.current = diskXml
+          draftXmlRef.current = diskXml
+          setXml(diskXml)
+          const frame = editorRef.current?.contentWindow
+          if (editorReadyRef.current && frame != null) {
+            const currentNonce = editorNonceRef.current
+            editorReadyRef.current = false
+            editorBaselineXmlRef.current = null
+            editorBaselineSamplingNonceRef.current = -1
+            frame.postMessage(JSON.stringify({ action: 'load', xml: diskXml }), window.location.origin)
+            // Fallback in case this drawio build does not re-emit `load` on a subsequent load action.
+            window.setTimeout(() => {
+              if (!cancelled && docSessionRef.current === pollSession && editorNonceRef.current === currentNonce && !editorReadyRef.current) {
+                markEditorReady(pollSession, currentNonce)
+              }
+            }, 1500)
+          } else {
+            bumpDocSession()
+            launchEditor(root, selected)
+          }
+          setSaveState({ kind: 'ok', message: t('editor.externalReload') })
+        } catch {
+          // Ignore transient read/stat errors during external-change poll.
+        } finally {
+          polling = false
+        }
+      })()
     }, 2500)
-    return () => clearInterval(timer)
-  }, [editorOpen, root, api, selected, drafting, lastKnownMtime, bumpDocSession, launchEditor])
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [editorOpen, root, api, selected, drafting, bumpDocSession, launchEditor, markEditorReady, recordKnownMtime])
 
   // The host broadcasts agent drawio activity through the open queue: live
   // events arrive here as they happen; the SSE replay may arrive BEFORE this
@@ -1009,7 +1109,7 @@ export function BoardView({
         setXml('')
         setRenderResult(null)
         setRenderError(null)
-        setLastKnownMtime(null)
+        recordKnownMtime(null)
       }
       setSaveState({ kind: 'ok', message: t('delete.ok', { path: targetPath }) })
       setConfirmDeletePath(null)
@@ -1084,17 +1184,24 @@ export function BoardView({
           })) return
           const content = await contentForDisk(snapshot.path, exported!)
           if (content === null || !isAutoSaveSnapshotValid(snapshot, liveState())) return
-          const result = await api.save({ root: snapshot.root, path: snapshot.path, content })
-          if (docSessionRef.current !== snapshot.sessionId) return
-          lastSavedXmlRef.current = exported!
-          editorBaselineXmlRef.current = exported!
-          draftXmlRef.current = exported!
-          setXml(exported!)
-          setDrafting(false)
-          setSelected(result.path)
-          setLastKnownMtime(result.mtime)
-          setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
-          if (snapshot.wasNew) void refresh()
+          localSaveInFlightRef.current += 1
+          localSaveGenRef.current += 1
+          try {
+            const result = await api.save({ root: snapshot.root, path: snapshot.path, content })
+            if (docSessionRef.current !== snapshot.sessionId) return
+            lastSavedXmlRef.current = exported!
+            editorBaselineXmlRef.current = exported!
+            draftXmlRef.current = exported!
+            setXml(exported!)
+            setDrafting(false)
+            setSelected(result.path)
+            recordKnownMtime(result.mtime)
+            localSaveGenRef.current += 1
+            setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
+            if (snapshot.wasNew) void refresh()
+          } finally {
+            localSaveInFlightRef.current = Math.max(0, localSaveInFlightRef.current - 1)
+          }
         } catch {
           // Silent on periodic auto-save failure; manual Save still reports errors.
         } finally {

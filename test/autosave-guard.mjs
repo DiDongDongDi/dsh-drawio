@@ -3,7 +3,13 @@
  */
 import assert from 'node:assert/strict'
 import { BLANK_DIAGRAM_XML } from '../lib/blank-diagram.js'
-import { isAutoSaveSnapshotValid, resolveAutoSaveTarget, shouldAutoSaveXml } from '../lib/autosave-guard.js'
+import {
+  isAutoSaveSnapshotValid,
+  isExternalXmlDifferent,
+  resolveAutoSaveTarget,
+  shouldAutoSaveXml,
+  shouldInspectExternalChange,
+} from '../lib/autosave-guard.js'
 
 const failures = []
 const check = (name, fn) => {
@@ -190,6 +196,64 @@ check('shouldAutoSaveXml skips blank drafts, last-saved XML, and post-load edito
     baselineXml: '<mxfile host="app.diagrams.net"><diagram/></mxfile>',
     wasNew: false,
     blankXml: BLANK_DIAGRAM_XML,
+  }), true)
+})
+
+check('shouldInspectExternalChange ignores mtime bumps while local save is in flight or raced', () => {
+  // Normal external change: no local save, same generation, newer mtime
+  assert.equal(shouldInspectExternalChange({
+    mtime: 2000,
+    lastKnownMtime: 1000,
+    localSaveInFlight: false,
+    pollSaveGen: 3,
+    currentSaveGen: 3,
+  }), true)
+
+  // Local save still in flight
+  assert.equal(shouldInspectExternalChange({
+    mtime: 2000,
+    lastKnownMtime: 1000,
+    localSaveInFlight: true,
+    pollSaveGen: 3,
+    currentSaveGen: 3,
+  }), false)
+
+  // Local save started/finished while poll was awaiting stat
+  assert.equal(shouldInspectExternalChange({
+    mtime: 2000,
+    lastKnownMtime: 1000,
+    localSaveInFlight: false,
+    pollSaveGen: 3,
+    currentSaveGen: 4,
+  }), false)
+
+  // Same or older mtime
+  assert.equal(shouldInspectExternalChange({
+    mtime: 1000,
+    lastKnownMtime: 1000,
+    localSaveInFlight: false,
+    pollSaveGen: 3,
+    currentSaveGen: 3,
+  }), false)
+})
+
+check('isExternalXmlDifferent skips unchanged content even when mtime moved', () => {
+  assert.equal(isExternalXmlDifferent({
+    diskXml: '  <mxfile><diagram/></mxfile>  ',
+    lastSavedXml: '<mxfile><diagram/></mxfile>',
+    baselineXml: null,
+  }), false)
+
+  assert.equal(isExternalXmlDifferent({
+    diskXml: '<mxfile host="app.diagrams.net"><diagram/></mxfile>',
+    lastSavedXml: '<mxfile host="dsh-drawio"><diagram/></mxfile>',
+    baselineXml: '<mxfile host="app.diagrams.net"><diagram/></mxfile>',
+  }), false)
+
+  assert.equal(isExternalXmlDifferent({
+    diskXml: '<mxfile><diagram><mxCell id="9" value="agent"/></diagram></mxfile>',
+    lastSavedXml: '<mxfile><diagram/></mxfile>',
+    baselineXml: '<mxfile><diagram/></mxfile>',
   }), true)
 })
 
