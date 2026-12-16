@@ -24,7 +24,7 @@ import { BLANK_DIAGRAM_XML, diagramSavePath, draftLoadStep, drawioEditorUrl } fr
 import { diagramXmlForBoard, svgTextFromExport } from './embedded-svg.ts'
 import { t } from './i18n.ts'
 import { drainOpenPaths, subscribeOpenPath, type OpenTarget } from './open-queue.ts'
-import { autoOpenEnabled, storeAutoOpen } from './prefs.ts'
+import { autoOpenEnabled, clearLastOpenedFile, readLastOpenedFile, storeAutoOpen, storeLastOpenedFile } from './prefs.ts'
 import { resolveAbsolutePath } from './quote-path.ts'
 import { embedMxfileInSvg, getHostImageDir, subscribeHostImageDir, wikiEmbed, wikiRelativePath, wikiSvgFileName } from './wiki-embed.ts'
 import { WorkspaceRootStore } from './workspace-root.ts'
@@ -159,6 +159,8 @@ export function BoardView({
   const editorOpenRef = useRef(false)
   draftingRef.current = drafting
   editorOpenRef.current = editorOpen
+  /** Scope key (`sessionId\0root`) for which initial last-file restoration has run. */
+  const restoredKeyRef = useRef<string | null>(null)
   /** Resolves the in-flight editor export, if a save is waiting on one. */
   const exportWaitRef = useRef<{ kind: 'svg' | 'xml'; resolve: (value: string | null) => void; timer: number } | null>(null)
 
@@ -262,6 +264,7 @@ export function BoardView({
       setDrafting(false)
       setSelected(path)
       setDraftName(path.split('/').pop() ?? path)
+      storeLastOpenedFile({ sessionId, root, path })
       // An embedded SVG is a picture with the mxfile in `content`. The board
       // renders the mxfile; the file on disk stays the SVG.
       const loadedXml = diagramXmlForBoard(result.content)
@@ -277,6 +280,9 @@ export function BoardView({
     } catch (error) {
       if (docSessionRef.current !== session) return false
       if (quiet) {
+        const isMissing = error instanceof Error
+          && (error.message.startsWith('not-found:') || error.message.startsWith('invalid:'))
+        if (isMissing) clearLastOpenedFile({ sessionId, root, path })
         // The path does not exist in this workspace: drop it instead of
         // leaving a stale selection and an error banner on screen.
         setDrafting(false)
@@ -293,7 +299,7 @@ export function BoardView({
       setRenderError(error instanceof Error ? error.message : String(error))
       return false
     }
-  }, [root, api, bumpDocSession, launchEditor])
+  }, [root, api, sessionId, bumpDocSession, launchEditor])
 
   // A Session switch changes the workspace root under the board (the root now
   // follows the selection, so it can move at runtime). Re-resolve the open file
@@ -455,6 +461,7 @@ export function BoardView({
         editorReadyRef.current = editorOpenRef.current
         setDrafting(false)
         setSelected(result.path)
+        storeLastOpenedFile({ sessionId, root: targetRoot, path: result.path })
         recordKnownMtime(result.mtime)
         localSaveGenRef.current += 1
         setSaveState({ kind: 'ok', message: `${t('save.ok')}: ${result.path}` })
@@ -466,7 +473,7 @@ export function BoardView({
       if (docSessionRef.current !== session) return
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, xml, draftName, selected, imageDir, refresh, contentForDisk, requestEditorXml])
+  }, [root, api, sessionId, xml, draftName, selected, imageDir, refresh, contentForDisk, requestEditorXml])
 
   // ---- export PNG -------------------------------------------------------------
   const exportPng = useCallback(async (): Promise<void> => {
@@ -601,6 +608,7 @@ export function BoardView({
         setDrafting(false)
         setSelected(rel)
         setDraftName(rel.split('/').pop() ?? rel)
+        storeLastOpenedFile({ sessionId, root, path: rel })
         lastSavedXmlRef.current = loadedXml
         draftXmlRef.current = loadedXml
         setXml(loadedXml)
@@ -613,7 +621,7 @@ export function BoardView({
       }
     })()
     return () => { cancelled = true }
-  }, [requestKey, requestPath, root, api, bumpDocSession, launchEditor])
+  }, [requestKey, requestPath, root, api, sessionId, bumpDocSession, launchEditor])
 
   // Editor -> board save bridge (drawio posts {event:'save', xml} to the opener).
   const persistFromEditor = useCallback(async (xml: string): Promise<void> => {
@@ -638,6 +646,7 @@ export function BoardView({
         editorBaselineXmlRef.current = xml
         setDrafting(false)
         setSelected(result.path)
+        storeLastOpenedFile({ sessionId, root: targetRoot, path: result.path })
         recordKnownMtime(result.mtime)
         localSaveGenRef.current += 1
         // Board state stays the mxfile the editor just saved, so background SVG
@@ -653,7 +662,7 @@ export function BoardView({
       if (docSessionRef.current !== session) return
       setSaveState({ kind: 'err', message: error instanceof Error ? error.message : String(error) })
     }
-  }, [root, api, selected, draftName, imageDir, refresh, contentForDisk])
+  }, [root, api, sessionId, selected, draftName, imageDir, refresh, contentForDisk])
 
   /**
    * Mark the current iframe ready for periodic auto-save, after capturing its
@@ -1014,7 +1023,10 @@ export function BoardView({
   // quiet either way: a path that is not there just leaves the board as it
   // was, instead of raising an error the user cannot act on.
   useEffect(() => {
-    if (root === '' || api === null) return
+    if (root === '' || api === null) {
+      restoredKeyRef.current = null
+      return
+    }
     const targetBelongsToBoard = (target: OpenTarget): boolean => {
       if (target.root !== undefined && target.root !== root) return false
       if (sessionId !== undefined) {
@@ -1049,10 +1061,22 @@ export function BoardView({
       })()
     }
     const unsubscribe = subscribeOpenPath(openIfNew)
+    const restoreKey = `${sessionId ?? ''}\0${root}`
     const queued = drainOpenPaths(targetBelongsToBoard)
-    if (queued.length > 0) openIfNew(queued[queued.length - 1]!)
+    if (queued.length > 0) {
+      restoredKeyRef.current = restoreKey
+      openIfNew(queued[queued.length - 1]!)
+    } else if (restoredKeyRef.current !== restoreKey) {
+      restoredKeyRef.current = restoreKey
+      if (requestPath === '' && selectedRef.current === null && !draftingRef.current) {
+        const savedPath = readLastOpenedFile({ sessionId, root })
+        if (savedPath !== null) {
+          void openFile(savedPath, true)
+        }
+      }
+    }
     return unsubscribe
-  }, [root, api, sessionId, sessions, openFile, bumpDocSession, launchEditor])
+  }, [root, api, sessionId, sessions, requestPath, openFile, bumpDocSession, launchEditor])
 
   // File list auto-refresh: catch agent-created/deleted diagrams. Only runs
   // while the pane is visible — the list scan walks the workspace tree, so
@@ -1100,6 +1124,7 @@ export function BoardView({
       setEntries((prev) => (prev === null ? prev : prev.filter((item) => item.path !== targetPath)))
       if (selectedRef.current === targetPath) {
         bumpDocSession()
+        clearLastOpenedFile({ sessionId, root, path: targetPath })
         setSelected(null)
         setDrafting(false)
         setEditorOpen(false)
@@ -1119,7 +1144,7 @@ export function BoardView({
     } finally {
       setDeleting(false)
     }
-  }, [confirmDeletePath, root, api, deleting, bumpDocSession])
+  }, [confirmDeletePath, root, api, sessionId, deleting, bumpDocSession])
 
   useEffect(() => {
     if (confirmDeletePath === null) return
@@ -1195,6 +1220,7 @@ export function BoardView({
             setXml(exported!)
             setDrafting(false)
             setSelected(result.path)
+            storeLastOpenedFile({ sessionId, root: snapshot.root, path: result.path })
             recordKnownMtime(result.mtime)
             localSaveGenRef.current += 1
             setSaveState({ kind: 'ok', message: `${t('autosave.ok')}: ${result.path}` })
@@ -1210,7 +1236,7 @@ export function BoardView({
       })()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [autoSaveEnabled, root, api, deleting, confirmDeletePath, imageDir, requestEditorXml, contentForDisk, refresh])
+  }, [autoSaveEnabled, root, api, sessionId, deleting, confirmDeletePath, imageDir, requestEditorXml, contentForDisk, refresh])
 
   if (root === '') {
     return (

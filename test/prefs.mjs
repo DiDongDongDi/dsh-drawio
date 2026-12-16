@@ -9,10 +9,14 @@
 import assert from 'node:assert/strict'
 import {
   AUTO_OPEN_STORAGE_KEY,
+  LAST_OPENED_STORAGE_KEY,
   autoOpenEnabled,
+  clearLastOpenedFile,
   hostAutoOpenDefault,
+  readLastOpenedFile,
   setHostAutoOpen,
   storeAutoOpen,
+  storeLastOpenedFile,
   storedAutoOpen,
 } from '../lib/prefs.js'
 
@@ -94,6 +98,52 @@ check('no storage at all (SSR / private mode) still answers from the host defaul
   assert.equal(storedAutoOpen(null), undefined)
   assert.equal(autoOpenEnabled(null), true)
   storeAutoOpen(false, null) // must not throw
+})
+
+check('last-opened storage key is stable', () => {
+  assert.equal(LAST_OPENED_STORAGE_KEY, 'dsh-drawio:last-opened')
+})
+
+check('last-opened file is persisted and isolated per session', () => {
+  const store = memoryStorage()
+  storeLastOpenedFile({ sessionId: 's1', root: '/proj/a', path: 'arch.drawio.svg' }, store)
+  storeLastOpenedFile({ sessionId: 's2', root: '/proj/a', path: 'flow.drawio.svg' }, store)
+
+  assert.equal(readLastOpenedFile({ sessionId: 's1', root: '/proj/a' }, store), 'arch.drawio.svg')
+  assert.equal(readLastOpenedFile({ sessionId: 's2', root: '/proj/a' }, store), 'flow.drawio.svg')
+  assert.equal(readLastOpenedFile({ sessionId: 's3', root: '/proj/a' }, store), null, 'other sessions must not inherit another session file')
+  assert.equal(readLastOpenedFile({ sessionId: 's1', root: '/proj/b' }, store), null, 'mismatched root must not restore')
+})
+
+check('last-opened file falls back to per-root record when sessionId is omitted', () => {
+  const store = memoryStorage()
+  storeLastOpenedFile({ root: '/proj/a', path: 'root-only.drawio.svg' }, store)
+  assert.equal(readLastOpenedFile({ root: '/proj/a' }, store), 'root-only.drawio.svg')
+  assert.equal(readLastOpenedFile({ root: '/proj/b' }, store), null)
+})
+
+check('clearLastOpenedFile removes matching entries without clobbering newer files', () => {
+  const store = memoryStorage()
+  storeLastOpenedFile({ sessionId: 's1', root: '/proj/a', path: 'old.drawio.svg' }, store)
+  clearLastOpenedFile({ sessionId: 's1', root: '/proj/a', path: 'other.drawio.svg' }, store)
+  assert.equal(readLastOpenedFile({ sessionId: 's1', root: '/proj/a' }, store), 'old.drawio.svg')
+
+  clearLastOpenedFile({ sessionId: 's1', root: '/proj/a', path: 'old.drawio.svg' }, store)
+  assert.equal(readLastOpenedFile({ sessionId: 's1', root: '/proj/a' }, store), null)
+  assert.equal(readLastOpenedFile({ root: '/proj/a' }, store), null)
+})
+
+check('last-opened store tolerates malformed JSON and throwing storage', () => {
+  const bad = memoryStorage({ [LAST_OPENED_STORAGE_KEY]: '{not-json' })
+  assert.equal(readLastOpenedFile({ sessionId: 's1', root: '/proj/a' }, bad), null)
+
+  const hostile = {
+    getItem: () => { throw new Error('denied') },
+    setItem: () => { throw new Error('denied') },
+  }
+  assert.equal(readLastOpenedFile({ sessionId: 's1', root: '/proj/a' }, hostile), null)
+  storeLastOpenedFile({ sessionId: 's1', root: '/proj/a', path: 'x.drawio.svg' }, hostile)
+  clearLastOpenedFile({ sessionId: 's1', root: '/proj/a', path: 'x.drawio.svg' }, hostile)
 })
 
 if (failures.length > 0) {
