@@ -81,6 +81,68 @@ if (typeof Graph !== 'undefined' && Graph.prototype) {
 
 if (typeof EditorUi !== 'undefined' && EditorUi.prototype) {
 	EditorUi.prototype.buttonZoomDelay = 300;
+
+	var hideInitialWindows = function(ui) {
+		if (ui.sidebarWindow != null && ui.sidebarWindow.window != null) {
+			ui.sidebarWindow.window.setVisible(false);
+		}
+		if (ui.formatWindow != null && ui.formatWindow.window != null) {
+			ui.formatWindow.window.setVisible(false);
+		}
+	};
+
+	var origEditorUiInit = EditorUi.prototype.init;
+	EditorUi.prototype.init = function() {
+		origEditorUiInit.apply(this, arguments);
+		hideInitialWindows(this);
+	};
+
+	var origCreateUi = EditorUi.prototype.createUi;
+	if (typeof origCreateUi === 'function') {
+		EditorUi.prototype.createUi = function() {
+			origCreateUi.apply(this, arguments);
+			hideInitialWindows(this);
+		};
+	}
+}
+
+if (typeof document !== 'undefined') {
+	var closeFloatingWindow = function(w) {
+		if (!w || w.style.display === 'none') return;
+		w.style.display = 'none';
+	};
+
+	var stopAutoClose = null;
+	var initObserver = null;
+	var userInteracted = false;
+
+	stopAutoClose = function() {
+		userInteracted = true;
+		if (initObserver != null) {
+			initObserver.disconnect();
+			initObserver = null;
+		}
+		document.removeEventListener('pointerdown', stopAutoClose, true);
+	};
+
+	document.addEventListener('pointerdown', stopAutoClose, true);
+
+	var closeAllVisible = function() {
+		if (userInteracted) return;
+		var wins = document.querySelectorAll('.mxWindow');
+		for (var i = 0; i < wins.length; i++) {
+			closeFloatingWindow(wins[i]);
+		}
+	};
+
+	closeAllVisible();
+
+	if (typeof MutationObserver !== 'undefined' && document.body) {
+		initObserver = new MutationObserver(function() {
+			closeAllVisible();
+		});
+		initObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+	}
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__dshDrawioKeyZoomInstalled) {

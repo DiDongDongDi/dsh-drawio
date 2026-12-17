@@ -37,7 +37,7 @@ export function drawioEditorUrl(options: { root: string; path: string | null }):
     proto: 'json',
     ui: 'min',
     mod: '0',
-    v: '0.2.23',
+    v: '0.2.24',
   })
   if (options.path === null) {
     params.set('libs', '')

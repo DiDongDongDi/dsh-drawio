@@ -293,7 +293,7 @@ if (urlParams['dev'] == '1')
 
     mxForceIncludes = false;
 
-    mxscript(drawDevUrl + 'js/PreConfig.js');
+    mxscript(drawDevUrl + 'js/PreConfig.js?v=0.2.24');
     mxscript(drawDevUrl + 'js/diagramly/Init.js');
     mxscript(geBasePath + '/Init.js');
     mxscript(mxBasePath + '/mxClient.js');
@@ -316,7 +316,7 @@ if (urlParams['dev'] == '1')
         // Layout with "ElkLayout.runWithDialog is not a function".
     }
 
-    mxscript(drawDevUrl + 'js/PostConfig.js?v=0.2.23');
+    mxscript(drawDevUrl + 'js/PostConfig.js?v=0.2.24');
 }
 else
 {
@@ -362,7 +362,7 @@ else
                                         // defined.
                                         mxscript('js/plantuml/drawio-plantuml.min.js', function()
                                         {
-                                            mxscript('js/PostConfig.js?v=0.2.23');
+                                            mxscript('js/PostConfig.js?v=0.2.24');
                                         });
                                     });
                                 });
@@ -372,14 +372,14 @@ else
                 }
                 else if (!supportedDomain)
                 {
-                    mxscript('js/PostConfig.js?v=0.2.23');
+                    mxscript('js/PostConfig.js?v=0.2.24');
                 }
             });
         };
         
         if (!supportedDomain || mxIsElectron)
         {
-            mxscript('js/PreConfig.js', loadAppJS);
+            mxscript('js/PreConfig.js?v=0.2.24', loadAppJS);
         }
         else
         {
