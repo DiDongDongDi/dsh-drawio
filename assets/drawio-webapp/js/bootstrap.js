@@ -316,7 +316,7 @@ if (urlParams['dev'] == '1')
         // Layout with "ElkLayout.runWithDialog is not a function".
     }
 
-    mxscript(drawDevUrl + 'js/PostConfig.js');
+    mxscript(drawDevUrl + 'js/PostConfig.js?v=0.2.23');
 }
 else
 {
@@ -362,7 +362,7 @@ else
                                         // defined.
                                         mxscript('js/plantuml/drawio-plantuml.min.js', function()
                                         {
-                                            mxscript('js/PostConfig.js');
+                                            mxscript('js/PostConfig.js?v=0.2.23');
                                         });
                                     });
                                 });
@@ -372,7 +372,7 @@ else
                 }
                 else if (!supportedDomain)
                 {
-                    mxscript('js/PostConfig.js');
+                    mxscript('js/PostConfig.js?v=0.2.23');
                 }
             });
         };

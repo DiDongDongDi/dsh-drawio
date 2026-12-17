@@ -80,7 +80,7 @@ if (typeof Graph !== 'undefined' && Graph.prototype) {
 }
 
 if (typeof EditorUi !== 'undefined' && EditorUi.prototype) {
-	EditorUi.prototype.buttonZoomDelay = 200;
+	EditorUi.prototype.buttonZoomDelay = 300;
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__dshDrawioKeyZoomInstalled) {
