@@ -124,6 +124,8 @@ interface TabActions {
  * therefore exactly the wrong question; `useTabInfo` is the real marker.
  */
 interface TabSeatProps {
+  /** Session owning this tab (framework standard prop on session-scoped seats). */
+  sessionId?: string
   /** The seat's information hook: returns the live tab information. */
   useTabInfo?: () => { tab?: { sessionId?: string; actions?: TabActions; navigation?: { address?: string; revision?: number } } }
 }
@@ -167,7 +169,7 @@ function TabBody(props: TabSeatProps & DrawioTabDeps): JSX.Element {
       makeApi={props.makeApi}
       sessions={props.sessions}
       fontFamily={props.fontFamily}
-      sessionId={info?.tab?.sessionId}
+      sessionId={props.sessionId ?? info?.tab?.sessionId}
       onClose={narrow ? (): void => { props.controller.close() } : undefined}
       narrowClose={narrow}
       openRequest={openRequestOf(info)}

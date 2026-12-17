@@ -104,10 +104,13 @@ export function serveStaticDir(ctx: Context, prefix: string, dir: string): () =>
       return
     }
     const type = MIME[extname(target).toLowerCase()] ?? 'application/octet-stream'
+    const cleanRel = rel.replace(/^[\\/]+/, '')
+    const noCache = cleanRel === 'index.html' || cleanRel.endsWith('/index.html')
+      || cleanRel === 'js/PostConfig.js' || cleanRel === 'js/PreConfig.js'
     res.writeHead(200, {
       'content-type': type,
       'content-length': info.size,
-      'cache-control': 'public, max-age=3600',
+      'cache-control': noCache ? 'no-cache' : 'public, max-age=3600',
     })
     if (req.method === 'HEAD') {
       res.end()

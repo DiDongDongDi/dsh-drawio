@@ -102,7 +102,12 @@ export function BoardView({
   /** Insert the current file's absolute path into the active session's composer. */
   onQuotePath?: (absolutePath: string) => boolean
 }): JSX.Element {
-  const rootStore = useMemo(() => new WorkspaceRootStore({ sessions }), [sessions])
+  const rootStore = useMemo(() => new WorkspaceRootStore({
+    sessions,
+    ...(sessionId !== undefined && sessionId !== ''
+      ? { readSelection: () => JSON.stringify({ sessionId }) }
+      : {}),
+  }), [sessions, sessionId])
   useEffect(() => {
     rootStore.start()
     return () => { rootStore.dispose() }
@@ -1060,22 +1065,63 @@ export function BoardView({
         }
       })()
     }
+    let cancelled = false
+    let retryTimer: number | undefined
+    const RETRY_DELAYS_MS = [500, 1500, 3000]
+
+    const restoreSaved = (attempt = 0): void => {
+      if (cancelled) return
+      if (requestPath !== '' || selectedRef.current !== null || draftingRef.current) {
+        restoredKeyRef.current = restoreKey
+        return
+      }
+      const savedPath = readLastOpenedFile({ sessionId, root })
+      if (savedPath === null) {
+        restoredKeyRef.current = restoreKey
+        return
+      }
+      void openFile(savedPath, true).then((ok) => {
+        if (cancelled) return
+        if (ok) {
+          restoredKeyRef.current = restoreKey
+          return
+        }
+        // If openFile cleared the remembered file (confirmed not-found/invalid)
+        // or the user already moved to another file/draft, stop retrying.
+        if (selectedRef.current !== null || draftingRef.current || readLastOpenedFile({ sessionId, root }) === null) {
+          restoredKeyRef.current = restoreKey
+          return
+        }
+        const delay = RETRY_DELAYS_MS[attempt]
+        if (delay !== undefined) {
+          retryTimer = window.setTimeout(() => {
+            restoreSaved(attempt + 1)
+          }, delay)
+        }
+      })
+    }
+
     const unsubscribe = subscribeOpenPath(openIfNew)
     const restoreKey = `${sessionId ?? ''}\0${root}`
     const queued = drainOpenPaths(targetBelongsToBoard)
     if (queued.length > 0) {
-      restoredKeyRef.current = restoreKey
-      openIfNew(queued[queued.length - 1]!)
-    } else if (restoredKeyRef.current !== restoreKey) {
-      restoredKeyRef.current = restoreKey
-      if (requestPath === '' && selectedRef.current === null && !draftingRef.current) {
-        const savedPath = readLastOpenedFile({ sessionId, root })
-        if (savedPath !== null) {
-          void openFile(savedPath, true)
+      const latest = queued[queued.length - 1]!
+      void openFile(latest.path, true).then((ok) => {
+        if (cancelled) return
+        if (ok) {
+          restoredKeyRef.current = restoreKey
+        } else if (restoredKeyRef.current !== restoreKey) {
+          restoreSaved(0)
         }
-      }
+      })
+    } else if (restoredKeyRef.current !== restoreKey) {
+      restoreSaved(0)
     }
-    return unsubscribe
+    return () => {
+      cancelled = true
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      unsubscribe()
+    }
   }, [root, api, sessionId, sessions, requestPath, openFile, bumpDocSession, launchEditor])
 
   // File list auto-refresh: catch agent-created/deleted diagrams. Only runs
